@@ -30,7 +30,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_blue_plus: ^1.32.13  # Best maintained BLE package
+  flutter_blue_plus: ^1.36.8  # BSD-3-Clause; 2.x uses a commercial license
   sqflite: ^2.3.0              # Native SQLite for Android
   path: ^1.9.0                 # Needed for DB directory pathing
   geolocator: ^13.0.0          # Fetches native Android GPS coordinates

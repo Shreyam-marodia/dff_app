@@ -17,7 +17,12 @@ class DatabaseHelper {
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, filePath);
 
-    return await openDatabase(path, version: 1, onCreate: _createDB);
+    return await openDatabase(
+      path,
+      version: 3,
+      onCreate: _createDB,
+      onUpgrade: _upgradeDB,
+    );
   }
 
   Future _createDB(Database db, int version) async {
@@ -31,6 +36,40 @@ class DatabaseHelper {
         is_synced INTEGER NOT NULL DEFAULT 0
       )
     ''');
+    await _createBleStateTable(db);
+    await _createQueuedReadingsTable(db);
+  }
+
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _createBleStateTable(db);
+    }
+    if (oldVersion < 3) {
+      await _createQueuedReadingsTable(db);
+    }
+  }
+
+  Future<void> _createBleStateTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS ble_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        mix_alert_active INTEGER NOT NULL DEFAULT 0,
+        sort_done_counter INTEGER NOT NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> _createQueuedReadingsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS queued_readings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        ts INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(device_id, ts)
+      )
+    ''');
   }
 
   // Used by the BLE Listener
@@ -42,13 +81,22 @@ class DatabaseHelper {
   // Used by the Sync Engine
   Future<List<Map<String, dynamic>>> getUnsyncedLogs() async {
     final db = await instance.database;
-    return await db.query('load_cell_logs', where: 'is_synced = ?', whereArgs: [0]);
+    return await db.query(
+      'load_cell_logs',
+      where: 'is_synced = ?',
+      whereArgs: [0],
+    );
   }
 
   // Used after successful Render API POST
   Future<void> markAsSynced(int id) async {
     final db = await instance.database;
-    await db.update('load_cell_logs', {'is_synced': 1}, where: 'id = ?', whereArgs: [id]);
+    await db.update(
+      'load_cell_logs',
+      {'is_synced': 1},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   // Used by the UI to show recent history (newest first)

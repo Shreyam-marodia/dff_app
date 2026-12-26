@@ -1,0 +1,7 @@
+user backend
+topic read WasteKMC/truck/+/data
+topic write WasteKMC/truck/+/stops
+
+user 1CDBD443ED20
+topic write WasteKMC/truck/1CDBD443ED20/data
+topic read WasteKMC/truck/1CDBD443ED20/stops

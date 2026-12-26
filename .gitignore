@@ -33,6 +33,17 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# WasteKMC Mosquitto secrets and generated certificates
+/infra/mosquitto/passwords
+/infra/mosquitto/certs/*.key
+/infra/mosquitto/certs/*.csr
+/infra/mosquitto/certs/*.srl
+
+# WasteKMC backend environment
+/backend/.env
+/backend/.env.*
+!/backend/.env.example
+
 # Symbolication related
 app.*.symbols
 

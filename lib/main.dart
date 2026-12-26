@@ -6,13 +6,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 
 import 'database_helper.dart';
 import 'ble_service.dart';
+import 'ble_state_store.dart';
 import 'sync_engine.dart';
-
-// TODO: Replace these with the actual GATT service/characteristic UUIDs
-// broadcast by your ESP32 load-cell firmware. Nothing will connect until
-// these match your device.
-final Guid scaleServiceUuid = Guid('0000181d-0000-1000-8000-00805f9b34fb');
-final Guid scaleCharUuid = Guid('00002a98-0000-1000-8000-00805f9b34fb');
 
 void main() {
   runApp(const MyApp());
@@ -43,6 +38,9 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final SyncEngine _syncEngine = SyncEngine();
+  final WasteKmcBleClient _bleClient = WasteKmcBleClient(
+    stateStore: DatabaseBleStateStore(),
+  );
 
   BluetoothDevice? _connectedDevice;
   bool _isConnecting = false;
@@ -63,6 +61,8 @@ class _HomePageState extends State<HomePage> {
     _syncEngine.pendingCount.addListener(_onSyncStateChanged);
     _syncEngine.isSyncing.addListener(_onSyncStateChanged);
     _refreshLogs();
+    _bleClient.isConnected.addListener(_onBleStateChanged);
+    _bleClient.snapshot.addListener(_onBleStateChanged);
 
     Connectivity().checkConnectivity().then((r) {
       if (mounted) setState(() => _connectivity = r);
@@ -77,6 +77,10 @@ class _HomePageState extends State<HomePage> {
       setState(() {});
       _refreshLogs();
     }
+  }
+
+  void _onBleStateChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _refreshLogs() async {
@@ -110,8 +114,7 @@ class _HomePageState extends State<HomePage> {
     setState(() => _isConnecting = true);
     try {
       await stopScan();
-      await connectToDevice(device);
-      await subscribeToScale(device, scaleServiceUuid, scaleCharUuid);
+      await _bleClient.connect(device);
       if (mounted) {
         setState(() => _connectedDevice = device);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -124,9 +127,9 @@ class _HomePageState extends State<HomePage> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Connection failed: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Connection failed: $e')));
       }
     } finally {
       if (mounted) setState(() => _isConnecting = false);
@@ -139,6 +142,9 @@ class _HomePageState extends State<HomePage> {
     _connectivitySub?.cancel();
     _syncEngine.pendingCount.removeListener(_onSyncStateChanged);
     _syncEngine.isSyncing.removeListener(_onSyncStateChanged);
+    _bleClient.isConnected.removeListener(_onBleStateChanged);
+    _bleClient.snapshot.removeListener(_onBleStateChanged);
+    unawaited(_bleClient.dispose());
     _syncEngine.dispose();
     super.dispose();
   }
@@ -156,7 +162,10 @@ class _HomePageState extends State<HomePage> {
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.sync),
               tooltip: 'Sync now',
@@ -202,9 +211,13 @@ class _HomePageState extends State<HomePage> {
             ),
             Expanded(
               child: _statusTile(
-                icon: _connectedDevice != null ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-                color: _connectedDevice != null ? Colors.blue : Colors.grey,
-                label: _connectedDevice != null ? 'Scale connected' : 'Scale disconnected',
+                icon: _connectedDevice != null
+                    ? Icons.bluetooth_connected
+                    : Icons.bluetooth_disabled,
+                color: _bleClient.isConnected.value ? Colors.blue : Colors.grey,
+                label: _bleClient.isConnected.value
+                    ? 'WasteKMC connected'
+                    : 'WasteKMC disconnected',
               ),
             ),
             Expanded(
@@ -223,12 +236,20 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _statusTile({required IconData icon, required Color color, required String label}) {
+  Widget _statusTile({
+    required IconData icon,
+    required Color color,
+    required String label,
+  }) {
     return Column(
       children: [
         Icon(icon, color: color),
         const SizedBox(height: 4),
-        Text(label, style: const TextStyle(fontSize: 12), textAlign: TextAlign.center),
+        Text(
+          label,
+          style: const TextStyle(fontSize: 12),
+          textAlign: TextAlign.center,
+        ),
       ],
     );
   }
@@ -243,7 +264,12 @@ class _HomePageState extends State<HomePage> {
           children: [
             Row(
               children: [
-                Expanded(child: Text('Bluetooth Scale', style: Theme.of(context).textTheme.titleMedium)),
+                Expanded(
+                  child: Text(
+                    'WasteKMC trucks',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
                 ElevatedButton.icon(
                   onPressed: _isScanning ? null : _startScan,
                   icon: _isScanning
@@ -263,9 +289,7 @@ class _HomePageState extends State<HomePage> {
                 (r) => ListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    r.device.platformName.isEmpty ? r.device.remoteId.toString() : r.device.platformName,
-                  ),
+                  title: Text(WasteKmcBleClient.displayName(r)),
                   subtitle: Text('RSSI: ${r.rssi}'),
                   trailing: _isConnecting
                       ? const SizedBox(
@@ -295,13 +319,18 @@ class _HomePageState extends State<HomePage> {
   Widget _buildLogsList() {
     if (_isLoadingLogs) {
       return const Center(
-        child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()),
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: CircularProgressIndicator(),
+        ),
       );
     }
     if (_logs.isEmpty) {
       return const Padding(
         padding: EdgeInsets.all(24),
-        child: Center(child: Text('No logs yet. Connect a scale to start recording.')),
+        child: Center(
+          child: Text('No logs yet. Connect a scale to start recording.'),
+        ),
       );
     }
     return Column(

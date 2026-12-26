@@ -1,109 +1,402 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:geolocator/geolocator.dart';
 
-import 'database_helper.dart';
+import 'ble_decoders.dart';
+import 'ble_state_store.dart';
+import 'gatt_spec.dart';
 
-/// Starts a BLE scan and returns the live results as a stream, so the UI
-/// can render devices as they're discovered.
-///
-/// NOTE: nothing in the original files actually called this — subscribeToScale
-/// assumed a BluetoothDevice would just appear from nowhere. This (plus
-/// connectToDevice below) is the missing piece that makes a real device
-/// selectable from the UI.
-Stream<List<ScanResult>> scanForDevices({Duration timeout = const Duration(seconds: 6)}) {
-  FlutterBluePlus.startScan(timeout: timeout);
+class WasteKmcBleSnapshot {
+  const WasteKmcBleSnapshot({
+    required this.deviceId,
+    required this.firmwareRevision,
+    this.dryWeightGrams,
+    this.wetWeightGrams,
+    this.dryStatus,
+    this.wetStatus,
+    this.gasRaw,
+    this.mixed = false,
+    this.sortDone,
+    this.deviceStatus,
+  });
+
+  final String deviceId;
+  final String firmwareRevision;
+  final int? dryWeightGrams;
+  final int? wetWeightGrams;
+  final SensorStatus? dryStatus;
+  final SensorStatus? wetStatus;
+  final List<int>? gasRaw;
+  final bool mixed;
+  final int? sortDone;
+  final DeviceStatus? deviceStatus;
+
+  WasteKmcBleSnapshot copyWith({
+    int? dryWeightGrams,
+    int? wetWeightGrams,
+    SensorStatus? dryStatus,
+    SensorStatus? wetStatus,
+    List<int>? gasRaw,
+    bool? mixed,
+    int? sortDone,
+    DeviceStatus? deviceStatus,
+  }) {
+    return WasteKmcBleSnapshot(
+      deviceId: deviceId,
+      firmwareRevision: firmwareRevision,
+      dryWeightGrams: dryWeightGrams ?? this.dryWeightGrams,
+      wetWeightGrams: wetWeightGrams ?? this.wetWeightGrams,
+      dryStatus: dryStatus ?? this.dryStatus,
+      wetStatus: wetStatus ?? this.wetStatus,
+      gasRaw: gasRaw ?? this.gasRaw,
+      mixed: mixed ?? this.mixed,
+      sortDone: sortDone ?? this.sortDone,
+      deviceStatus: deviceStatus ?? this.deviceStatus,
+    );
+  }
+}
+
+Stream<List<ScanResult>> scanForDevices({
+  Duration timeout = const Duration(seconds: 6),
+}) {
+  FlutterBluePlus.startScan(
+    withServices: [WasteKmcGatt.systemServiceUuid],
+    timeout: timeout,
+  );
   return FlutterBluePlus.scanResults;
 }
 
-Future<void> stopScan() async {
-  await FlutterBluePlus.stopScan();
+Future<void> stopScan() => FlutterBluePlus.stopScan();
+
+String formatWasteKmcName(String advertisedName, String remoteId) {
+  if (advertisedName.startsWith('WasteKMC-')) {
+    return advertisedName;
+  }
+  final normalized = remoteId.replaceAll(':', '').toUpperCase();
+  if (normalized.length < 6) {
+    return 'WasteKMC-${normalized.padLeft(6, '0')}';
+  }
+  return 'WasteKMC-${normalized.substring(normalized.length - 6)}';
 }
 
-/// Connects to a device. Throws if the connection fails — caller should
-/// wrap this in a try/catch and show the error to the user.
-Future<void> connectToDevice(BluetoothDevice device) async {
-  await device.connect(timeout: const Duration(seconds: 10));
-}
+class WasteKmcBleClient {
+  WasteKmcBleClient({BleStateStore? stateStore})
+    : _stateStore = stateStore ?? DatabaseBleStateStore();
 
-/// BUG FIX: the original code called Geolocator.getCurrentPosition() with no
-/// permission check at all, which throws on a fresh install. This ensures
-/// permission is requested first and fails gracefully otherwise.
-Future<bool> _ensureLocationPermission() async {
-  LocationPermission permission = await Geolocator.checkPermission();
-  if (permission == LocationPermission.denied) {
-    permission = await Geolocator.requestPermission();
+  final BleStateStore _stateStore;
+  final ValueNotifier<bool> isConnected = ValueNotifier(false);
+  final ValueNotifier<bool> isMixAlertActive = ValueNotifier(false);
+  final ValueNotifier<WasteKmcBleSnapshot?> snapshot = ValueNotifier(null);
+
+  BluetoothDevice? _device;
+  StreamSubscription<BluetoothConnectionState>? _connectionSubscription;
+  final List<StreamSubscription<List<int>>> _characteristicSubscriptions = [];
+  Timer? _reconnectTimer;
+  bool _connectInProgress = false;
+  bool _disposed = false;
+  bool _sortChangedSincePersisted = false;
+  int? _sortDoneCounter;
+  BlePersistedState? _persistedState;
+  final Map<Guid, BluetoothCharacteristic> _characteristics = {};
+
+  static String displayName(ScanResult result) {
+    return formatWasteKmcName(
+      result.advertisementData.advName,
+      result.device.remoteId.toString(),
+    );
   }
-  if (permission == LocationPermission.deniedForever) {
-    debugPrint('Location permission permanently denied — enable it in system settings.');
-    return false;
-  }
-  return permission == LocationPermission.always || permission == LocationPermission.whileInUse;
-}
 
-Future<void> subscribeToScale(BluetoothDevice device, Guid serviceUuid, Guid charUuid) async {
-  final hasLocationPermission = await _ensureLocationPermission();
-  if (!hasLocationPermission) {
-    debugPrint('Proceeding without GPS — logs will be saved with lat/lng 0,0.');
-  }
-
-  List<BluetoothService> services = await device.discoverServices();
-
-  BluetoothCharacteristic? targetChar;
-  for (var service in services) {
-    if (service.uuid == serviceUuid) {
-      for (var characteristic in service.characteristics) {
-        if (characteristic.uuid == charUuid) {
-          targetChar = characteristic;
-        }
+  Future<void> connect(BluetoothDevice device) async {
+    if (_disposed) {
+      throw StateError('BLE client has been disposed');
+    }
+    _device = device;
+    await _connectionSubscription?.cancel();
+    _connectionSubscription = device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected) {
+        isConnected.value = false;
+        _scheduleReconnect();
       }
+    });
+    await _connectAndConfigure();
+  }
+
+  Future<void> readWeightsAndGas() async {
+    await _readCharacteristic(WasteKmcGatt.dryWeightUuid);
+    await _readCharacteristic(WasteKmcGatt.wetWeightUuid);
+    await _readCharacteristic(WasteKmcGatt.gasCompositionUuid);
+  }
+
+  Future<void> disconnect() async {
+    _reconnectTimer?.cancel();
+    await _device?.disconnect();
+    isConnected.value = false;
+  }
+
+  Future<void> dispose() async {
+    _disposed = true;
+    _reconnectTimer?.cancel();
+    await _connectionSubscription?.cancel();
+    for (final subscription in _characteristicSubscriptions) {
+      await subscription.cancel();
+    }
+    _characteristicSubscriptions.clear();
+    await _device?.disconnect();
+    isConnected.dispose();
+    isMixAlertActive.dispose();
+    snapshot.dispose();
+  }
+
+  Future<void> _connectAndConfigure() async {
+    if (_connectInProgress || _disposed) return;
+    final device = _device;
+    if (device == null) return;
+
+    _connectInProgress = true;
+    _reconnectTimer?.cancel();
+    try {
+      await device.connect(timeout: const Duration(seconds: 10), mtu: null);
+      await device.requestMtu(WasteKmcGatt.requestedMtu);
+      await _configure(device);
+      isConnected.value = true;
+    } catch (error, stackTrace) {
+      isConnected.value = false;
+      debugPrint('WasteKMC BLE connection failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      _scheduleReconnect();
+      rethrow;
+    } finally {
+      _connectInProgress = false;
     }
   }
 
-  // BUG FIX: original code silently did nothing if the UUIDs didn't match
-  // any service/characteristic on the device — no feedback at all.
-  if (targetChar == null) {
-    debugPrint('Could not find characteristic $charUuid on service $serviceUuid for this device.');
-    return;
+  Future<void> _configure(BluetoothDevice device) async {
+    await _clearCharacteristicSubscriptions();
+    final services = await device.discoverServices();
+    final systemService = _findService(
+      services,
+      WasteKmcGatt.systemServiceUuid,
+    );
+    final dryService = _findService(services, WasteKmcGatt.dryBinServiceUuid);
+    final wetService = _findService(services, WasteKmcGatt.wetBinServiceUuid);
+    final inspectionService = _findService(
+      services,
+      WasteKmcGatt.inspectionServiceUuid,
+    );
+    final deviceInformationService = _findService(
+      services,
+      WasteKmcGatt.deviceInformationServiceUuid,
+    );
+
+    final serialNumber = _findCharacteristic(
+      deviceInformationService,
+      WasteKmcGatt.serialNumberUuid,
+    );
+    final firmwareRevision = _findCharacteristic(
+      deviceInformationService,
+      WasteKmcGatt.firmwareRevisionUuid,
+    );
+    final deviceId = decodeSerialNumber(await serialNumber.read());
+    final firmware = decodeFirmwareRevision(await firmwareRevision.read());
+    snapshot.value = WasteKmcBleSnapshot(
+      deviceId: deviceId,
+      firmwareRevision: firmware,
+    );
+
+    _characteristics
+      ..[WasteKmcGatt.dryWeightUuid] = _findCharacteristic(
+        dryService,
+        WasteKmcGatt.dryWeightUuid,
+      )
+      ..[WasteKmcGatt.drySensorStatusUuid] = _findCharacteristic(
+        dryService,
+        WasteKmcGatt.drySensorStatusUuid,
+      )
+      ..[WasteKmcGatt.wetWeightUuid] = _findCharacteristic(
+        wetService,
+        WasteKmcGatt.wetWeightUuid,
+      )
+      ..[WasteKmcGatt.wetSensorStatusUuid] = _findCharacteristic(
+        wetService,
+        WasteKmcGatt.wetSensorStatusUuid,
+      )
+      ..[WasteKmcGatt.gasCompositionUuid] = _findCharacteristic(
+        inspectionService,
+        WasteKmcGatt.gasCompositionUuid,
+      )
+      ..[WasteKmcGatt.mixAlertUuid] = _findCharacteristic(
+        inspectionService,
+        WasteKmcGatt.mixAlertUuid,
+      )
+      ..[WasteKmcGatt.sortDoneUuid] = _findCharacteristic(
+        inspectionService,
+        WasteKmcGatt.sortDoneUuid,
+      )
+      ..[WasteKmcGatt.deviceStatusUuid] = _findCharacteristic(
+        systemService,
+        WasteKmcGatt.deviceStatusUuid,
+      );
+
+    await _subscribe(WasteKmcGatt.drySensorStatusUuid);
+    await _subscribe(WasteKmcGatt.wetSensorStatusUuid);
+    await _subscribe(WasteKmcGatt.mixAlertUuid);
+    await _subscribe(WasteKmcGatt.sortDoneUuid);
+    await _subscribe(WasteKmcGatt.deviceStatusUuid);
+
+    _persistedState = await _stateStore.load();
+    _sortChangedSincePersisted = false;
+    await _readCharacteristic(WasteKmcGatt.drySensorStatusUuid);
+    await _readCharacteristic(WasteKmcGatt.wetSensorStatusUuid);
+    await _readCharacteristic(WasteKmcGatt.sortDoneUuid, initial: true);
+    await _readCharacteristic(WasteKmcGatt.mixAlertUuid, initial: true);
+    await _readCharacteristic(WasteKmcGatt.deviceStatusUuid);
+    await readWeightsAndGas();
   }
 
-  await targetChar.setNotifyValue(true);
+  Future<void> _subscribe(Guid uuid) async {
+    final characteristic = _characteristics[uuid];
+    if (characteristic == null) {
+      throw StateError('Missing characteristic $uuid');
+    }
+    final subscription = characteristic.lastValueStream.listen(
+      (value) => unawaited(_handleCharacteristic(uuid, value)),
+    );
+    _characteristicSubscriptions.add(subscription);
+    await characteristic.setNotifyValue(true);
+  }
 
-  targetChar.lastValueStream.listen((value) async {
-    if (value.isEmpty) return; // guard against empty/keepalive notifications
+  Future<void> _clearCharacteristicSubscriptions() async {
+    for (final subscription in _characteristicSubscriptions) {
+      await subscription.cancel();
+    }
+    _characteristicSubscriptions.clear();
+  }
 
-    // 1. Decode BLE bytes to weight (assuming ESP32 sends a string like "45.2")
-    String weightStr = String.fromCharCodes(value);
-    // BUG FIX: original silently defaulted unparsable payloads to 0.0kg and
-    // logged them as if they were real readings. Now we just drop them.
-    double? weight = double.tryParse(weightStr.trim());
-    if (weight == null) {
-      debugPrint('Ignoring unparsable weight payload: "$weightStr"');
+  Future<void> _readCharacteristic(Guid uuid, {bool initial = false}) async {
+    final characteristic = _characteristics[uuid];
+    if (characteristic == null) {
+      throw StateError('Missing characteristic $uuid');
+    }
+    final value = await characteristic.read();
+    await _handleCharacteristic(uuid, value, initial: initial);
+  }
+
+  Future<void> _handleCharacteristic(
+    Guid uuid,
+    List<int> value, {
+    bool initial = false,
+  }) async {
+    if (uuid == WasteKmcGatt.dryWeightUuid) {
+      _updateSnapshot(dryWeightGrams: decodeWeight(value));
+    } else if (uuid == WasteKmcGatt.wetWeightUuid) {
+      _updateSnapshot(wetWeightGrams: decodeWeight(value));
+    } else if (uuid == WasteKmcGatt.drySensorStatusUuid) {
+      _updateSnapshot(dryStatus: decodeSensorStatus(value));
+    } else if (uuid == WasteKmcGatt.wetSensorStatusUuid) {
+      _updateSnapshot(wetStatus: decodeSensorStatus(value));
+    } else if (uuid == WasteKmcGatt.gasCompositionUuid) {
+      _updateSnapshot(gasRaw: decodeGasComposition(value));
+    } else if (uuid == WasteKmcGatt.mixAlertUuid) {
+      await _handleMixAlert(decodeMixAlert(value), initial: initial);
+    } else if (uuid == WasteKmcGatt.sortDoneUuid) {
+      await _handleSortDone(decodeSortDone(value), initial: initial);
+    } else if (uuid == WasteKmcGatt.deviceStatusUuid) {
+      _updateSnapshot(deviceStatus: decodeDeviceStatus(value));
+    } else {
+      throw StateError('Unexpected characteristic $uuid');
+    }
+  }
+
+  Future<void> _handleSortDone(int counter, {required bool initial}) async {
+    if (initial) {
+      _sortChangedSincePersisted = didSortDoneChange(
+        _persistedState?.sortDoneCounter,
+        counter,
+      );
+      if (_sortChangedSincePersisted) {
+        isMixAlertActive.value = false;
+      }
+    } else if (_sortDoneCounter != null && _sortDoneCounter != counter) {
+      isMixAlertActive.value = false;
+    }
+    _sortDoneCounter = counter;
+    _updateSnapshot(sortDone: counter);
+    await _savePersistedState();
+  }
+
+  Future<void> _handleMixAlert(bool mixed, {required bool initial}) async {
+    isMixAlertActive.value = initial
+        ? shouldShowInitialMixAlert(
+            mixed: mixed,
+            sortChangedSincePersisted: _sortChangedSincePersisted,
+          )
+        : mixed;
+    _updateSnapshot(mixed: isMixAlertActive.value);
+    await _savePersistedState();
+  }
+
+  Future<void> _savePersistedState() async {
+    final counter = _sortDoneCounter;
+    if (counter == null) return;
+    _persistedState = BlePersistedState(
+      mixAlertActive: isMixAlertActive.value,
+      sortDoneCounter: counter,
+    );
+    await _stateStore.save(_persistedState!);
+  }
+
+  void _updateSnapshot({
+    int? dryWeightGrams,
+    int? wetWeightGrams,
+    SensorStatus? dryStatus,
+    SensorStatus? wetStatus,
+    List<int>? gasRaw,
+    bool? mixed,
+    int? sortDone,
+    DeviceStatus? deviceStatus,
+  }) {
+    final current = snapshot.value;
+    if (current == null) return;
+    snapshot.value = current.copyWith(
+      dryWeightGrams: dryWeightGrams,
+      wetWeightGrams: wetWeightGrams,
+      dryStatus: dryStatus,
+      wetStatus: wetStatus,
+      gasRaw: gasRaw,
+      mixed: mixed,
+      sortDone: sortDone,
+      deviceStatus: deviceStatus,
+    );
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || _device == null || _reconnectTimer?.isActive == true) {
       return;
     }
-
-    // 2. Fetch GPS coordinates (falls back to 0,0 if permission/GPS unavailable)
-    double lat = 0.0;
-    double lng = 0.0;
-    try {
-      Position pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-      );
-      lat = pos.latitude;
-      lng = pos.longitude;
-    } catch (e) {
-      debugPrint('GPS fetch failed, logging with 0,0: $e');
-    }
-
-    // 3. Bundle and save offline
-    await DatabaseHelper.instance.insertLog({
-      'weight': weight,
-      'lat': lat,
-      'lng': lng,
-      'timestamp': DateTime.now().toIso8601String(),
-      'is_synced': 0, // Mark for sync
+    _reconnectTimer = Timer(const Duration(seconds: 3), () async {
+      try {
+        await _connectAndConfigure();
+      } catch (error) {
+        debugPrint('WasteKMC reconnect failed: $error');
+      }
     });
+  }
 
-    debugPrint('Saved offline: $weight kg at $lat, $lng');
-  });
+  BluetoothService _findService(List<BluetoothService> services, Guid uuid) {
+    for (final service in services) {
+      if (service.uuid == uuid) return service;
+    }
+    throw StateError('Missing GATT service $uuid');
+  }
+
+  BluetoothCharacteristic _findCharacteristic(
+    BluetoothService service,
+    Guid uuid,
+  ) {
+    for (final characteristic in service.characteristics) {
+      if (characteristic.uuid == uuid) return characteristic;
+    }
+    throw StateError('Missing GATT characteristic $uuid');
+  }
 }
