@@ -1,31 +1,8 @@
 import math
-import re
 from datetime import UTC, date, datetime
-
-from .models import ReadingPayload
-
-
-DATA_TOPIC_PATTERN = re.compile(
-    r"^WasteKMC/truck/(?P<device_id>[0-9A-F]{12})/data$"
-)
-
 
 class RejectedPayload(ValueError):
     pass
-
-
-def parse_data_topic(topic: str) -> str:
-    match = DATA_TOPIC_PATTERN.fullmatch(topic)
-    if match is None:
-        raise RejectedPayload("topic must be WasteKMC/truck/<device_id>/data")
-    return match.group("device_id")
-
-
-def validate_topic_device_id(topic_device_id: str, payload: ReadingPayload) -> None:
-    if topic_device_id != payload.device_id:
-        raise RejectedPayload(
-            "topic device_id does not match payload device_id"
-        )
 
 
 def timestamp_date(timestamp: int) -> date:

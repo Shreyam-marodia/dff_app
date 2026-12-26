@@ -19,7 +19,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 3,
+      version: 5,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -38,6 +38,7 @@ class DatabaseHelper {
     ''');
     await _createBleStateTable(db);
     await _createQueuedReadingsTable(db);
+    await _createStopListsTable(db);
   }
 
   Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
@@ -46,6 +47,18 @@ class DatabaseHelper {
     }
     if (oldVersion < 3) {
       await _createQueuedReadingsTable(db);
+    }
+    if (oldVersion < 4) {
+      await _createStopListsTable(db);
+    }
+    if (oldVersion < 5) {
+      await db.execute(
+        "ALTER TABLE queued_readings "
+        "ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'",
+      );
+      await db.execute(
+        'ALTER TABLE queued_readings ADD COLUMN reject_reason TEXT',
+      );
     }
   }
 
@@ -67,7 +80,24 @@ class DatabaseHelper {
         ts INTEGER NOT NULL,
         payload_json TEXT NOT NULL,
         created_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reject_reason TEXT,
         UNIQUE(device_id, ts)
+      )
+    ''');
+  }
+
+  Future<void> _createStopListsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS stop_lists (
+        device_id TEXT NOT NULL,
+        date TEXT NOT NULL,
+        stop_id TEXT NOT NULL,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        radius_m REAL NOT NULL,
+        status TEXT NOT NULL,
+        PRIMARY KEY(device_id, date, stop_id)
       )
     ''');
   }

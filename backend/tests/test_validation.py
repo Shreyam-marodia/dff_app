@@ -4,13 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.models import ReadingPayload
-from src.validation import (
-    RejectedPayload,
-    haversine_distance_m,
-    parse_data_topic,
-    timestamp_date,
-    validate_topic_device_id,
-)
+from src.validation import haversine_distance_m, timestamp_date
 
 
 def payload() -> ReadingPayload:
@@ -29,22 +23,6 @@ def payload() -> ReadingPayload:
             "gps_accuracy_m": 4.2,
         }
     )
-
-
-def test_parses_exact_data_topic() -> None:
-    assert (
-        parse_data_topic("WasteKMC/truck/1CDBD443ED20/data")
-        == "1CDBD443ED20"
-    )
-    with pytest.raises(RejectedPayload):
-        parse_data_topic("WasteKMC/truck/1CDBD443ED20/stops")
-
-
-def test_validates_topic_consistency() -> None:
-    value = payload()
-    validate_topic_device_id("1CDBD443ED20", value)
-    with pytest.raises(RejectedPayload):
-        validate_topic_device_id("1CDBD443ED21", value)
 
 
 def test_rejects_invalid_payload_schema() -> None:

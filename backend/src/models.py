@@ -1,10 +1,20 @@
 import math
 import re
+from datetime import date
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+)
 
 
 DEVICE_ID_PATTERN = re.compile(r"^[0-9A-F]{12}$")
+DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class BinReading(BaseModel):
@@ -68,4 +78,39 @@ class ReadingPayload(BaseModel):
     def coordinates_must_be_finite(cls, value: float) -> float:
         if not math.isfinite(value):
             raise ValueError("coordinate and accuracy values must be finite")
+        return value
+
+
+class StopEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stop_id: str = Field(min_length=1)
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
+    radius_m: float = Field(gt=0.0)
+    status: Literal["pending", "done", "missed"]
+
+    @field_validator("lat", "lon", "radius_m")
+    @classmethod
+    def values_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("stop values must be finite")
+        return value
+
+
+class StopListPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+    stops: list[StopEntry]
+
+    @field_validator("date")
+    @classmethod
+    def date_must_be_iso(cls, value: str) -> str:
+        if DATE_PATTERN.fullmatch(value) is None:
+            raise ValueError("date must use YYYY-MM-DD")
+        try:
+            date.fromisoformat(value)
+        except ValueError as error:
+            raise ValueError("date must be a valid YYYY-MM-DD date") from error
         return value

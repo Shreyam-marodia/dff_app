@@ -12,6 +12,19 @@ class MemoryReadingStore implements ReadingStore {
   }
 
   @override
+  Future<void> markRejected(int id, String reason) async {
+    final row = _rows[id];
+    if (row == null) return;
+    _rows[id] = QueuedReading(
+      id: row.id,
+      payload: row.payload,
+      createdAt: row.createdAt,
+      status: 'rejected',
+      rejectReason: reason,
+    );
+  }
+
+  @override
   Future<int> enqueue(ReadingPayload payload) async {
     for (final row in _rows.values) {
       if (row.payload.deviceId == payload.deviceId &&
@@ -24,13 +37,20 @@ class MemoryReadingStore implements ReadingStore {
       id: id,
       payload: payload,
       createdAt: DateTime(2026),
+      status: 'pending',
     );
     return id;
   }
 
   @override
-  Future<List<QueuedReading>> pending() async =>
-      _rows.values.toList(growable: false);
+  Future<List<QueuedReading>> pending() async => _rows.values
+      .where((row) => row.status == 'pending')
+      .toList(growable: false);
+
+  @override
+  Future<List<QueuedReading>> rejected() async => _rows.values
+      .where((row) => row.status == 'rejected')
+      .toList(growable: false);
 }
 
 void main() {
@@ -49,7 +69,7 @@ void main() {
     gpsAccuracyM: 4.2,
   );
 
-  test('reading payload round-trips the exact MQTT fields', () {
+  test('reading payload round-trips the exact HTTPS fields', () {
     expect(
       ReadingPayload.fromPayloadJson(payload.toPayloadJson()).toJson(),
       payload.toJson(),
@@ -70,5 +90,14 @@ void main() {
     final duplicate = await queue.enqueue(payload);
     expect(duplicate, first);
     expect(await queue.pending(), hasLength(1));
+  });
+
+  test('validation rejection stays queued and is not retried', () async {
+    final queue = ReadingQueue(MemoryReadingStore());
+    final id = await queue.enqueue(payload);
+    await queue.markRejected(id, 'Invalid stop');
+    expect(await queue.pending(), isEmpty);
+    expect(await queue.rejected(), hasLength(1));
+    expect((await queue.rejected()).single.rejectReason, 'Invalid stop');
   });
 }
