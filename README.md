@@ -8,7 +8,7 @@ ESP32-S3 --BLE--> Android app --HTTPS--> FastAPI --SQL--> Supabase
 ```
 
 The app uses the BLE/GPS behavior already in `lib/`. It queues readings locally,
-authenticates with Supabase, and sends them to the backend over HTTPS.
+logs in with a truck account, and sends them to the backend over HTTPS.
 
 ## Repository layout
 
@@ -19,7 +19,7 @@ authenticates with Supabase, and sends them to the backend over HTTPS.
 |-- backend/
 |   |-- src/
 |   |   |-- app.py              FastAPI routes
-|   |   |-- auth.py             Supabase login, refresh, token verify
+|   |   |-- auth.py             Argon2id account auth and token service
 |   |   |-- config.py           Environment configuration
 |   |   |-- db.py               Transactional PostgreSQL access
 |   |   |-- models.py           Reading and stop payload schemas
@@ -34,7 +34,7 @@ authenticates with Supabase, and sends them to the backend over HTTPS.
 |   |-- reading_payload.dart    Exact backend reading JSON
 |   |-- reading_queue.dart      SQLite queue with rejected status
 |   |-- api_client.dart         HTTPS REST client
-|   |-- auth_store.dart         Secure Supabase session storage
+|   |-- auth_store.dart         Secure access/refresh token storage
 |   |-- http_queue_sync.dart    Queue retry and 401 refresh
 |   |-- https_stop_sync.dart    Stop fetch and offline cache
 |   |-- app_controller.dart     App lifecycle/controller
@@ -42,7 +42,8 @@ authenticates with Supabase, and sends them to the backend over HTTPS.
 |   `-- main.dart
 |-- supabase/migrations/
 |   |-- 001_initial.sql
-|   `-- 002_truck_auth.sql
+|   |-- 002_truck_auth.sql       Legacy migration
+|   `-- 003_accounts.sql         Custom accounts and refresh tokens
 |-- test/
 `-- pubspec.yaml
 ```
@@ -58,12 +59,12 @@ authenticates with Supabase, and sends them to the backend over HTTPS.
 - `lib/reading_queue.dart` stores readings before network use.
 - `lib/http_queue_sync.dart` sends pending rows to HTTPS.
 - `lib/https_stop_sync.dart` fetches today's stops and keeps the last local list.
-- `flutter_secure_storage` stores the Supabase access/refresh tokens.
+- `flutter_secure_storage` stores the custom access/refresh tokens.
 
 ### Backend
 
 - FastAPI + `asyncpg`.
-- Supabase Auth access-token verification.
+- Argon2id password verification and signed short-lived access tokens.
 - Direct PostgreSQL connection to the Supabase Session pooler.
 - No MQTT broker or MQTT dependency.
 - Reading insert and stop-done update happen in one transaction.
@@ -71,7 +72,7 @@ authenticates with Supabase, and sends them to the backend over HTTPS.
 
 ## HTTPS API
 
-All three endpoints require `Authorization: Bearer <Supabase access token>`.
+Truck API endpoints require `Authorization: Bearer <signed access token>`.
 
 ### POST `/api/readings`
 
@@ -124,36 +125,24 @@ Returns today's UTC stop list for the signed-in truck:
 Admin role only. Saves the supplied stop list to `truck_stop_days`. It does
 not publish MQTT messages.
 
-## Supabase setup
+## Database setup
 
 Apply:
 
 - `supabase/migrations/001_initial.sql`
 - `supabase/migrations/002_truck_auth.sql`
+- `supabase/migrations/003_accounts.sql`
 
-The second migration removes the old `mqtt_username` column and adds:
-
-```text
-trucks.auth_user_id -> auth.users.id
-```
+Migration 003 creates `accounts` and hashed rotating refresh tokens, removes
+`trucks.auth_user_id`, and enables RLS without public policies. Supabase is used
+only as PostgreSQL; Supabase Auth is not used.
 
 Manual Supabase steps:
 
-1. Create one Supabase Auth user for each truck.
-2. Set the truck user's `app_metadata.role` to `truck` if role metadata is used.
-3. Update the matching `trucks` row:
-
-```sql
-UPDATE trucks
-SET auth_user_id = '<truck-auth-user-uuid>'
-WHERE device_id = '<12-HEX-DEVICE-ID>';
-```
-
-4. Create an admin Supabase Auth user.
-5. Set the admin user's `app_metadata.role` to `admin`.
-6. Confirm the admin user can call `POST /api/trucks/{device_id}/stops`.
-
-The backend uses `app_metadata.role`, not user-editable `user_metadata`.
+1. Apply all three migrations in order.
+2. Set `DATABASE_URL` to the Supabase Session pooler URI.
+3. Run `python -m src.create_admin` from `backend` to create the first admin.
+4. Use `/admin` to create truck accounts and manage stops.
 
 ## Backend environment
 
@@ -163,8 +152,9 @@ Use the Supabase Session pooler string:
 
 ```env
 DATABASE_URL=postgresql://postgres.[PROJECT_REF]:[DATABASE_PASSWORD]@aws-0-[REGION].pooler.supabase.com:5432/postgres?sslmode=require
-SUPABASE_URL=https://[PROJECT_REF].supabase.co
-SUPABASE_ANON_KEY=[SUPABASE_PUBLIC_OR_PUBLISHABLE_KEY]
+AUTH_SIGNING_SECRET=[LONG_RANDOM_SIGNING_SECRET]
+ACCESS_TOKEN_TTL_SECONDS=900
+REFRESH_TOKEN_TTL_SECONDS=2592000
 BIND_HOST=127.0.0.1
 BIND_PORT=8080
 ```
@@ -207,15 +197,18 @@ Set these Render environment variables:
 
 ```text
 DATABASE_URL
-SUPABASE_URL
-SUPABASE_ANON_KEY
+AUTH_SIGNING_SECRET
+ACCESS_TOKEN_TTL_SECONDS
+REFRESH_TOKEN_TTL_SECONDS
+LOGIN_FAILURE_LIMIT
+LOGIN_WINDOW_SECONDS
 ```
 
 Use HTTPS for the Render URL. The Android app receives that URL at build time.
 
 ## Android app
 
-The app login screen asks for the truck's Supabase email/password. The
+The app login screen asks for the truck account username/password. The
 access and refresh tokens are kept in `flutter_secure_storage`.
 
 Build with the HTTPS backend URL:
@@ -227,7 +220,7 @@ flutter build apk --debug ^
 
 The app:
 
-1. Logs in and stores the Supabase session.
+1. Logs in and stores the custom account session.
 2. Refreshes an expired token or retries after a 401.
 3. Connects to the truck over BLE.
 4. Fetches today's stops from `GET /api/stops`.
@@ -266,15 +259,24 @@ python -m pytest -q
 ## Security
 
 - Never commit `backend/.env`.
-- Never put the Supabase secret/service-role key in the Flutter app.
-- Use the public/publishable key only for Supabase Auth calls.
+- Never put `AUTH_SIGNING_SECRET` in the Flutter app.
 - HTTPS is required for `WASTE_KMC_API_BASE_URL`.
-- The backend verifies Supabase access tokens.
-- Truck ownership is enforced through `trucks.auth_user_id`.
-- Admin stop management requires `app_metadata.role = admin`.
+- The backend verifies its own signed access tokens and checks account activity
+  on every request.
+- Truck ownership is enforced through `accounts.device_id`.
+- Admin browser sessions use Secure, HttpOnly, SameSite cookies and CSRF.
 
-## Remaining work
+## Admin page
 
-- Add integration tests against real Supabase and Render.
-- Test against the real ESP32-S3 board.
-- Build the optional Flutter web admin.
+The FastAPI service serves the plain HTML/CSS/JavaScript admin page at
+`/admin`. It uses Leaflet with OpenStreetMap attribution, supports truck
+account management, date-filtered stop editing, place search, geolocation,
+completed-stop locking, and IST readings.
+
+## Manual deployment checklist
+
+- Apply the three migrations in Supabase.
+- Set the Render environment variables above and deploy the `backend` service.
+- Run `python -m src.create_admin` once against the production database.
+- Open `https://<render-service>/admin`, create truck accounts, and distribute
+  each truck username/password securely.

@@ -114,3 +114,55 @@ class StopListPayload(BaseModel):
         except ValueError as error:
             raise ValueError("date must be a valid YYYY-MM-DD date") from error
         return value
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1)
+
+
+class AdminCreateTruckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    name: str = Field(min_length=1)
+    username: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+
+    @field_validator("device_id")
+    @classmethod
+    def device_id_must_be_uppercase_hex(cls, value: str) -> str:
+        if DEVICE_ID_PATTERN.fullmatch(value) is None:
+            raise ValueError(
+                "device_id must be 12 uppercase hexadecimal characters"
+            )
+        return value
+
+
+class AdminResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=8)
+
+
+class StopMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
+    radius_m: float = Field(gt=0.0)
+
+    @field_validator("lat", "lon", "radius_m")
+    @classmethod
+    def values_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("stop values must be finite")
+        return value

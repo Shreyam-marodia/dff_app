@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WasteKMC Admin</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    >
+    <link rel="stylesheet" href="/admin/style.css">
+  </head>
+  <body>
+    <main>
+      <section id="login-panel" class="panel">
+        <h1>WasteKMC Admin</h1>
+        <form id="login-form">
+          <label>
+            Username
+            <input id="login-username" autocomplete="username" required>
+          </label>
+          <label>
+            Password
+            <input
+              id="login-password"
+              type="password"
+              autocomplete="current-password"
+              required
+            >
+          </label>
+          <button type="submit">Login</button>
+          <p id="login-error" class="error" role="alert"></p>
+        </form>
+      </section>
+
+      <section id="admin-panel" class="panel hidden">
+        <header>
+          <h1>WasteKMC Admin</h1>
+          <button id="logout-button" type="button">Logout</button>
+        </header>
+
+        <section>
+          <h2>Trucks</h2>
+          <form id="add-truck-form" class="grid">
+            <label>
+              Device ID
+              <input id="truck-device-id" maxlength="12" required>
+            </label>
+            <label>
+              Name
+              <input id="truck-name" required>
+            </label>
+            <label>
+              Username
+              <input id="truck-username" required>
+            </label>
+            <label>
+              Password
+              <input id="truck-password" type="password" minlength="8" required>
+            </label>
+            <button type="submit">Add truck and login</button>
+          </form>
+          <table>
+            <thead>
+              <tr>
+                <th>Device ID</th>
+                <th>Name</th>
+                <th>Username</th>
+                <th>Account active</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="trucks-table"></tbody>
+          </table>
+        </section>
+
+        <section>
+          <h2>Stops</h2>
+          <div class="grid">
+            <label>
+              Truck
+              <select id="stop-truck"></select>
+            </label>
+            <label>
+              Date
+              <input id="stop-date" type="date">
+            </label>
+            <button id="load-stops-button" type="button">Load stops</button>
+          </div>
+          <div class="map-tools">
+            <form id="place-search-form">
+              <label>
+                Place search
+                <input id="place-search" placeholder="Search and submit">
+              </label>
+              <button type="submit">Search</button>
+            </form>
+            <button id="use-location-button" type="button">Use my location</button>
+          </div>
+          <p id="map-help">
+            Click the map to add a stop. Drag a pending marker to move it.
+          </p>
+          <div id="map"></div>
+        </section>
+
+        <section>
+          <h2>Readings</h2>
+          <div class="grid">
+            <label>
+              Truck
+              <select id="reading-truck"></select>
+            </label>
+            <label>
+              Date
+              <input id="reading-date" type="date">
+            </label>
+            <button id="load-readings-button" type="button">
+              Load readings
+            </button>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Time (IST)</th>
+                <th>Stop</th>
+                <th>Dry weight (kg)</th>
+                <th>Wet weight (kg)</th>
+                <th>Mixed</th>
+              </tr>
+            </thead>
+            <tbody id="readings-table"></tbody>
+          </table>
+        </section>
+
+        <p id="admin-error" class="error" role="alert"></p>
+      </section>
+    </main>
+
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
+    <script src="/admin/app.js"></script>
+  </body>
+</html>

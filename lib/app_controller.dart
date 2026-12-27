@@ -76,8 +76,8 @@ class WasteKmcAppController {
     });
   }
 
-  Future<void> login(String email, String password) async {
-    final session = await _apiClient.login(email, password);
+  Future<void> login(String username, String password) async {
+    final session = await _apiClient.login(username, password);
     await authStore.save(session);
     await httpQueueSync.syncPending();
   }

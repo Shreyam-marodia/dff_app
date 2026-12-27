@@ -55,10 +55,10 @@ class ApiClient {
     return uri.resolve(path);
   }
 
-  Future<AuthSession> login(String email, String password) async {
+  Future<AuthSession> login(String username, String password) async {
     final response = await _post(
       '/api/auth/login',
-      body: {'email': email, 'password': password},
+      body: {'username': username, 'password': password},
     );
     return AuthSession.fromJson(response);
   }

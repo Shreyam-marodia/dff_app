@@ -15,7 +15,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _emailController = TextEditingController();
+  final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isLoggingIn = false;
   String? _error;
@@ -27,7 +27,7 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     try {
       await widget.controller.login(
-        _emailController.text.trim(),
+        _usernameController.text.trim(),
         _passwordController.text,
       );
       if (!mounted) return;
@@ -45,7 +45,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
-    _emailController.dispose();
+    _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
@@ -64,9 +64,9 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             const SizedBox(height: 16),
             TextField(
-              controller: _emailController,
-              decoration: const InputDecoration(labelText: 'Email'),
-              keyboardType: TextInputType.emailAddress,
+              controller: _usernameController,
+              decoration: const InputDecoration(labelText: 'Username'),
+              keyboardType: TextInputType.text,
             ),
             const SizedBox(height: 12),
             TextField(

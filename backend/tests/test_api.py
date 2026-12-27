@@ -17,8 +17,8 @@ class FakeDatabase:
     def __init__(self) -> None:
         self.reading_inserted = True
 
-    async def find_truck_by_auth_user(self, auth_user_id: str) -> dict:
-        assert auth_user_id == "auth-user"
+    async def find_truck_by_account_id(self, account_id: str) -> dict:
+        assert account_id == "truck-account"
         return {
             "device_id": "1CDBD443ED20",
             "name": "Truck",
@@ -95,7 +95,7 @@ def stop_payload() -> StopListPayload:
 
 def test_reading_endpoint_returns_success_for_duplicate() -> None:
     app.state.auth = FakeAuth(
-        {"id": "auth-user", "app_metadata": {"role": "truck"}}
+        {"id": "truck-account", "role": "truck"}
     )
     database = FakeDatabase()
     database.reading_inserted = False
@@ -110,7 +110,7 @@ def test_reading_endpoint_returns_success_for_duplicate() -> None:
 
 def test_stops_endpoint_returns_signed_in_truck_stops() -> None:
     app.state.auth = FakeAuth(
-        {"id": "auth-user", "app_metadata": {"role": "truck"}}
+        {"id": "truck-account", "role": "truck"}
     )
     app.state.database = FakeDatabase()
 
@@ -121,7 +121,7 @@ def test_stops_endpoint_returns_signed_in_truck_stops() -> None:
 
 def test_admin_stop_save_accepts_admin_role() -> None:
     app.state.auth = FakeAuth(
-        {"id": "admin-user", "app_metadata": {"role": "admin"}}
+        {"id": "admin-account", "role": "admin"}
     )
     app.state.database = FakeDatabase()
 
