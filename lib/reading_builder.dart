@@ -8,6 +8,7 @@ ReadingPayload buildReadingPayload({
   required GpsPosition gps,
   required StopEntry stop,
   required int timestamp,
+  String? deviceId,
 }) {
   final dryWeight = snapshot.dryWeightGrams;
   final wetWeight = snapshot.wetWeightGrams;
@@ -22,7 +23,7 @@ ReadingPayload buildReadingPayload({
     throw StateError('BLE reading values are incomplete');
   }
   return ReadingPayload(
-    deviceId: snapshot.deviceId,
+    deviceId: deviceId ?? snapshot.deviceId,
     ts: timestamp,
     lat: gps.lat,
     lon: gps.lon,

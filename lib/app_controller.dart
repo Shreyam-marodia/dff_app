@@ -83,9 +83,10 @@ class WasteKmcAppController {
   }
 
   Future<void> startStopList() async {
-    final deviceId = bleClient.snapshot.value?.deviceId;
+    final session = await authStore.load();
+    final deviceId = session?.deviceId;
     if (deviceId == null) {
-      throw StateError('BLE serial number has not been read');
+      throw StateError('The signed-in account has no assigned truck ID');
     }
     await stopListSync.start(deviceId);
   }
@@ -133,11 +134,17 @@ class WasteKmcAppController {
       if (snapshot == null || gps == null) {
         throw StateError('BLE or GPS reading is unavailable');
       }
+      final session = await authStore.load();
+      final accountDeviceId = session?.deviceId;
+      if (accountDeviceId == null) {
+        throw StateError('The signed-in account has no assigned truck ID');
+      }
       final payload = buildReadingPayload(
         snapshot: snapshot,
         gps: gps,
         stop: stop,
         timestamp: DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
+        deviceId: accountDeviceId,
       );
       await _readingQueue.enqueue(payload);
       await httpQueueSync.syncPending();

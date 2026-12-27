@@ -5,11 +5,13 @@ class AuthSession {
     required this.accessToken,
     required this.refreshToken,
     required this.expiresAt,
+    this.deviceId,
   });
 
   final String accessToken;
   final String refreshToken;
   final int expiresAt;
+  final String? deviceId;
 
   bool get isExpired =>
       DateTime.now().millisecondsSinceEpoch ~/ 1000 >= expiresAt;
@@ -19,6 +21,7 @@ class AuthSession {
       'access_token': accessToken,
       'refresh_token': refreshToken,
       'expires_at': expiresAt,
+      if (deviceId != null) 'device_id': deviceId,
     };
   }
 
@@ -34,6 +37,7 @@ class AuthSession {
       expiresAt: expiresAt is int
           ? expiresAt
           : now + (expiresIn is int ? expiresIn : 3600),
+      deviceId: json['device_id'] as String?,
     );
   }
 

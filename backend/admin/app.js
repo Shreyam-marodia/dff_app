@@ -9,6 +9,7 @@ const loginPanel = document.getElementById("login-panel");
 const adminPanel = document.getElementById("admin-panel");
 const loginError = document.getElementById("login-error");
 const adminError = document.getElementById("admin-error");
+const truckCreated = document.getElementById("truck-created");
 
 function setText(element, value) {
   element.textContent = value == null ? "" : String(value);
@@ -420,16 +421,19 @@ document.getElementById("add-truck-form").addEventListener("submit", async (even
   event.preventDefault();
   try {
     clearError();
-    await api("/api/admin/trucks", {
+    setText(truckCreated, "");
+    const created = await api("/api/admin/trucks", {
       method: "POST",
       body: JSON.stringify({
-        device_id: document.getElementById("truck-device-id").value,
         name: document.getElementById("truck-name").value,
-        username: document.getElementById("truck-username").value,
         password: document.getElementById("truck-password").value,
       }),
     });
     event.currentTarget.reset();
+    setText(
+      truckCreated,
+      `Created ${created.device_id}. Truck username: ${created.username}`,
+    );
     await loadTrucks();
   } catch (error) {
     setText(adminError, error.message);

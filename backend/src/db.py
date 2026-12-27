@@ -420,34 +420,39 @@ class Database:
         lon: float,
         radius_m: float,
     ) -> str:
-        stop_id = f"stop-{uuid4().hex}"
-        async with self._pool.acquire() as connection:
-            async with connection.transaction():
-                version = await connection.fetchval(
-                    """
-                    SELECT COALESCE(MAX(version), 0) + 1
-                    FROM truck_stop_days
-                    WHERE truck_id = $1 AND date = $2
-                    """,
-                    device_id,
-                    stop_date,
-                )
-                await connection.execute(
-                    """
-                    INSERT INTO truck_stop_days (
-                        truck_id, date, version, stop_id, name,
-                        lat, lon, radius_m, status
-                    ) VALUES ($1, $2, $3, $4, $4, $5, $6, $7, 'pending')
-                    """,
-                    device_id,
-                    stop_date,
-                    version,
-                    stop_id,
-                    lat,
-                    lon,
-                    radius_m,
-                )
-        return stop_id
+        for _ in range(5):
+            stop_id = f"stop-{uuid4().hex}"
+            try:
+                async with self._pool.acquire() as connection:
+                    async with connection.transaction():
+                        version = await connection.fetchval(
+                            """
+                            SELECT COALESCE(MAX(version), 0) + 1
+                            FROM truck_stop_days
+                            WHERE truck_id = $1 AND date = $2
+                            """,
+                            device_id,
+                            stop_date,
+                        )
+                        await connection.execute(
+                            """
+                            INSERT INTO truck_stop_days (
+                                truck_id, date, version, stop_id, name,
+                                lat, lon, radius_m, status
+                            ) VALUES ($1, $2, $3, $4, $4, $5, $6, $7, 'pending')
+                            """,
+                            device_id,
+                            stop_date,
+                            version,
+                            stop_id,
+                            lat,
+                            lon,
+                            radius_m,
+                        )
+                return stop_id
+            except asyncpg.UniqueViolationError:
+                continue
+        raise RuntimeError("Could not generate a unique stop ID")
 
     async def update_stop(
         self,

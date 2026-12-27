@@ -1,4 +1,7 @@
 import hmac
+import re
+import secrets
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -220,19 +223,28 @@ async def admin_add_truck(
 ) -> dict[str, str]:
     await require_admin(request, csrf_token)
     password_hash = app.state.auth.hash_password(payload.password)
-    try:
-        await app.state.database.create_truck_with_account(
-            payload.device_id,
-            payload.name,
-            payload.username,
-            password_hash,
-        )
-    except asyncpg.UniqueViolationError as error:
-        raise HTTPException(
-            status_code=409,
-            detail="Truck or username already exists",
-        ) from error
-    return {"status": "created"}
+    username_base = username_from_truck_name(payload.name)
+    for attempt in range(10):
+        device_id = secrets.token_hex(6).upper()
+        username = username_base if attempt == 0 else f"{username_base}-{attempt + 1}"
+        try:
+            await app.state.database.create_truck_with_account(
+                device_id,
+                payload.name.strip(),
+                username,
+                password_hash,
+            )
+            return {
+                "status": "created",
+                "device_id": device_id,
+                "username": username,
+            }
+        except asyncpg.UniqueViolationError:
+            continue
+    raise HTTPException(
+        status_code=409,
+        detail="Could not generate a unique truck ID and username",
+    )
 
 
 @app.post("/api/admin/trucks/{device_id}/deactivate")
@@ -496,6 +508,13 @@ def client_ip(request: Request) -> str:
     if request.client is None:
         return "unknown"
     return request.client.host
+
+
+def username_from_truck_name(name: str) -> str:
+    normalized = unicodedata.normalize("NFKD", name)
+    ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
+    username = re.sub(r"[^a-zA-Z0-9]+", "-", ascii_name).strip("-").lower()
+    return (username or "truck")[:40]
 
 
 def authentication_http_error(error: AuthenticationError) -> HTTPException:

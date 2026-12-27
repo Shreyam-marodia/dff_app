@@ -44,23 +44,16 @@
           <h2>Trucks</h2>
           <form id="add-truck-form" class="grid">
             <label>
-              Device ID
-              <input id="truck-device-id" maxlength="12" required>
-            </label>
-            <label>
               Name
               <input id="truck-name" required>
-            </label>
-            <label>
-              Username
-              <input id="truck-username" required>
             </label>
             <label>
               Password
               <input id="truck-password" type="password" minlength="8" required>
             </label>
-            <button type="submit">Add truck and login</button>
+            <button type="submit">Add truck</button>
           </form>
+          <p id="truck-created" class="success" role="status"></p>
           <table>
             <thead>
               <tr>

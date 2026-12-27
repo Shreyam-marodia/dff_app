@@ -90,6 +90,7 @@ class AuthService:
             "expires_at": expires_at,
             "expires_in": self._access_ttl_seconds,
             "role": account["role"],
+            "device_id": account["device_id"],
         }
 
     async def admin_login(
@@ -162,6 +163,7 @@ class AuthService:
             "expires_at": expires_at,
             "expires_in": self._access_ttl_seconds,
             "role": account["role"],
+            "device_id": account["device_id"],
         }
 
     async def logout(self, refresh_token: str) -> None:

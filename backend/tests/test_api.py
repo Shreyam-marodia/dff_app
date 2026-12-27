@@ -1,6 +1,6 @@
 import asyncio
 
-from src.app import app, get_stops, save_stops, submit_reading
+from src.app import app, get_stops, save_stops, submit_reading, username_from_truck_name
 from src.models import ReadingPayload, StopListPayload
 
 
@@ -134,3 +134,8 @@ def test_admin_stop_save_accepts_admin_role() -> None:
     )
 
     assert result == {"status": "saved"}
+
+
+def test_truck_username_is_derived_from_name() -> None:
+    assert username_from_truck_name("Truck Étoile 7") == "truck-etoile-7"
+    assert username_from_truck_name("   ") == "truck"

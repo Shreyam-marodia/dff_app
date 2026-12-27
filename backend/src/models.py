@@ -132,18 +132,15 @@ class RefreshRequest(BaseModel):
 class AdminCreateTruckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    device_id: str
     name: str = Field(min_length=1)
-    username: str = Field(min_length=3)
     password: str = Field(min_length=8)
 
-    @field_validator("device_id")
+    @field_validator("name")
     @classmethod
-    def device_id_must_be_uppercase_hex(cls, value: str) -> str:
-        if DEVICE_ID_PATTERN.fullmatch(value) is None:
-            raise ValueError(
-                "device_id must be 12 uppercase hexadecimal characters"
-            )
+    def name_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be blank")
         return value
 
 
