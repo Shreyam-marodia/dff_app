@@ -419,6 +419,7 @@ document.getElementById("logout-button").addEventListener("click", async () => {
 
 document.getElementById("add-truck-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
   try {
     clearError();
     setText(truckCreated, "");
@@ -429,7 +430,7 @@ document.getElementById("add-truck-form").addEventListener("submit", async (even
         password: document.getElementById("truck-password").value,
       }),
     });
-    event.currentTarget.reset();
+    form.reset();
     setText(
       truckCreated,
       `Created ${created.device_id}. Truck username: ${created.username}`,
