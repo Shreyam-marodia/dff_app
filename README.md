@@ -39,6 +39,9 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 |   |-- https_stop_sync.dart    Stop fetch and offline cache
 |   |-- app_controller.dart     App lifecycle/controller
 |   |-- screens/                Login, BLE, stops, reading
+|   |-- route_service.dart      OSRM routes with offline straight-line fallback
+|   |-- screens/home_screen.dart Logged-in app shell and queue overview
+|   `-- screens/route_stop_screen.dart Map/list route view
 |   `-- main.dart
 |-- supabase/migrations/
 |   |-- 001_initial.sql
@@ -61,6 +64,15 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 - `lib/http_queue_sync.dart` sends pending rows to HTTPS.
 - `lib/https_stop_sync.dart` fetches today's stops and keeps the last local list.
 - `flutter_secure_storage` stores the custom access/refresh tokens.
+- Login opens the app shell immediately; BLE is optional until a live reading is
+  captured.
+- `flutter_map` displays stops, geofence circles, the driver's GPS position,
+  and a route to the selected stop using OpenStreetMap tiles.
+- OSRM road routing is used when online; the app falls back to a straight line
+  when routing is unavailable.
+- `url_launcher` opens external turn-by-turn navigation for a selected stop.
+- Launcher icons and Android splash screens are generated from the root
+  `icon.png` using `flutter_launcher_icons` and `flutter_native_splash`.
 
 ### Backend
 
@@ -211,8 +223,26 @@ Use HTTPS for the Render URL. The Android app receives that URL at build time.
 
 ## Android app
 
-The app login screen asks for the truck account username/password. The
-access and refresh tokens are kept in `flutter_secure_storage`.
+The app login screen asks for the truck account username/password. The access
+and refresh tokens are kept in `flutter_secure_storage`.
+
+After login, the driver can immediately access the Stops/Map and queue views;
+an ESP32-S3 connection is not required for browsing cached or freshly synced
+stops. The BLE connection screen remains available from the app bar and can be
+used to connect or disconnect at any time.
+
+Only live sensor capture requires BLE, GPS, and geofence readiness. If the
+driver opens a reading while disconnected, the Reading screen shows an inline
+button to connect the ESP32-S3.
+
+The Stops view includes:
+
+- Map/list toggle with pending, done, and missed stop styling.
+- Radius circles for every stop.
+- Live GPS marker refreshed periodically.
+- Selected-stop route line, with OSRM road routing and offline straight-line
+  fallback.
+- External Google Maps navigation buttons.
 
 Build with the HTTPS backend URL:
 
@@ -225,9 +255,9 @@ The app:
 
 1. Logs in and stores the custom account session.
 2. Refreshes an expired token or retries after a 401.
-3. Connects to the truck over BLE.
-4. Fetches today's stops from `GET /api/stops`.
-5. Keeps the last stop list in SQLite for offline use.
+3. Fetches today's stops from `GET /api/stops` and keeps the last list in SQLite.
+4. Lets the driver browse the route and queue status without BLE.
+5. Connects to the truck over BLE when live telemetry is needed.
 6. Saves a reading to SQLite before sending.
 7. Deletes it only after a success response.
 8. Retries network/5xx errors at app start, on reconnect, and periodically.
@@ -258,6 +288,15 @@ Backend:
 cd backend
 python -m pytest -q
 ```
+
+Build an Android debug APK after tests pass:
+
+```powershell
+flutter pub get
+flutter build apk --debug --dart-define=WASTE_KMC_API_BASE_URL=https://your-render-service.onrender.com
+```
+
+The APK is written to `build/app/outputs/flutter-apk/app-debug.apk`.
 
 ## Security
 
