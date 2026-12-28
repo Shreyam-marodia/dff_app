@@ -9,9 +9,10 @@ import '../stop_list.dart';
 import 'reading_screen.dart';
 
 class StopListScreen extends StatefulWidget {
-  const StopListScreen({required this.controller, super.key});
+  const StopListScreen({required this.controller, this.embedded = false, super.key});
 
   final WasteKmcAppController controller;
+  final bool embedded;
 
   @override
   State<StopListScreen> createState() => _StopListScreenState();

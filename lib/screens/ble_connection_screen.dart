@@ -7,7 +7,6 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../app_controller.dart';
 import '../ble_service.dart';
-import 'stop_list_screen.dart';
 
 class BleConnectionScreen extends StatefulWidget {
   const BleConnectionScreen({required this.controller, super.key});
@@ -47,12 +46,9 @@ class _BleConnectionScreenState extends State<BleConnectionScreen> {
     try {
       await stopScan();
       await widget.controller.bleClient.connect(device);
-      await widget.controller.startStopList();
       if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => StopListScreen(controller: widget.controller),
-        ),
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ESP32-S3 connected')),
       );
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
@@ -70,7 +66,7 @@ class _BleConnectionScreenState extends State<BleConnectionScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Connect truck')),
+      appBar: AppBar(title: const Text('BLE connection')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(24),
@@ -85,6 +81,17 @@ class _BleConnectionScreenState extends State<BleConnectionScreen> {
                 ),
                 label: Text(connected ? 'BLE connected' : 'BLE disconnected'),
               ),
+            ),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<bool>(
+              valueListenable: widget.controller.bleClient.isConnected,
+              builder: (context, connected, _) => connected
+                  ? OutlinedButton.icon(
+                      onPressed: widget.controller.bleClient.disconnect,
+                      icon: const Icon(Icons.bluetooth_disabled),
+                      label: const Text('Disconnect ESP32-S3'),
+                    )
+                  : const SizedBox.shrink(),
             ),
             const SizedBox(height: 16),
             FilledButton.icon(

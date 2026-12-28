@@ -54,18 +54,29 @@ class _WasteKmcAppState extends State<WasteKmcApp> {
   @override
   Widget build(BuildContext context) {
     final light = ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF176B45)),
       useMaterial3: true,
+      scaffoldBackgroundColor: const Color(0xFFF7FAF8),
+      inputDecorationTheme: const InputDecorationTheme(
+        filled: true,
+        fillColor: Colors.white,
+        border: OutlineInputBorder(),
+      ),
+      cardTheme: const CardThemeData(
+        elevation: 0,
+        margin: EdgeInsets.symmetric(vertical: 6),
+      ),
     );
     final dark = ThemeData(
       colorScheme: ColorScheme.fromSeed(
-        seedColor: Colors.blue,
+        seedColor: const Color(0xFF176B45),
         brightness: Brightness.dark,
       ),
       useMaterial3: true,
+      inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder()),
     );
     return MaterialApp(
-      title: 'WasteKMC',
+      title: 'wasteKMC',
       theme: light,
       darkTheme: dark,
       themeMode: ThemeMode.system,

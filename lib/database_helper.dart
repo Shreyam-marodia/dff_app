@@ -67,7 +67,7 @@ class DatabaseHelper {
       CREATE TABLE IF NOT EXISTS ble_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         mix_alert_active INTEGER NOT NULL DEFAULT 0,
-        sort_done_counter INTEGER NOT NOT NULL
+        sort_done_counter INTEGER NOT NULL DEFAULT 0
       )
     ''');
   }

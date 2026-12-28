@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
-import 'ble_connection_screen.dart';
+import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({required this.controller, super.key});
@@ -33,7 +33,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => BleConnectionScreen(controller: widget.controller),
+          builder: (_) => HomeScreen(controller: widget.controller),
         ),
       );
     } catch (error) {
@@ -53,25 +53,42 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('WasteKMC login')),
+      appBar: AppBar(title: const Text('wasteKMC')),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
           children: [
-            Text(
-              'Truck account',
-              style: Theme.of(context).textTheme.headlineSmall,
+            Center(
+              child: Image.asset('icon.png', width: 96, height: 96),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 24),
+            Text(
+              'Driver sign in',
+              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Access today’s route and readings from anywhere.',
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 28),
             TextField(
               controller: _usernameController,
-              decoration: const InputDecoration(labelText: 'Username'),
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                prefixIcon: Icon(Icons.person_outline),
+              ),
               keyboardType: TextInputType.text,
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _passwordController,
-              decoration: const InputDecoration(labelText: 'Password'),
+              decoration: const InputDecoration(
+                labelText: 'Password',
+                prefixIcon: Icon(Icons.lock_outline),
+              ),
               obscureText: true,
             ),
             const SizedBox(height: 24),
