@@ -1,0 +1,505 @@
+package com.example.ddf_app
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Button
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import org.maplibre.navigation.android.navigation.ui.v5.NavigationView
+import org.maplibre.navigation.android.navigation.ui.v5.NavigationViewOptions
+import org.maplibre.navigation.android.navigation.ui.v5.OnNavigationReadyCallback
+import org.maplibre.navigation.android.navigation.ui.v5.listeners.NavigationListener
+import org.maplibre.android.MapLibre
+import org.maplibre.navigation.core.navigation.MapLibreNavigationOptions
+import org.maplibre.navigation.location.gms.GoogleLocationEngine
+import com.example.ddf_app.navigation.ValhallaRouteClient
+import com.example.ddf_app.navigation.ValhallaRouteErrorCode
+import com.example.ddf_app.navigation.ValhallaRouteException
+import com.example.ddf_app.navigation.ValhallaRouteRequest
+import java.util.concurrent.Executors
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.net.URL
+
+class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, OnNavigationReadyCallback {
+    companion object {
+        const val EXTRA_STOP_ID = "stopId"
+        const val EXTRA_ORIGIN_LAT = "originLat"
+        const val EXTRA_ORIGIN_LON = "originLon"
+        const val EXTRA_DEST_LAT = "destLat"
+        const val EXTRA_DEST_LON = "destLon"
+        const val EXTRA_STYLE_URL = "styleUrl"
+        const val EXTRA_ROUTING_BASE_URL = "routingBaseUrl"
+        const val EXTRA_RESULT = "navigationResult"
+        private const val DEFAULT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+        private const val DEFAULT_ROUTING_BASE_URL = "https://valhalla1.openstreetmap.de"
+        private const val TAG = "WKMC_NAV"
+        private const val STYLE_TIMEOUT_MS = 10_000L
+        private const val STATE_ROUTE_JSON = "wkmc.routeJson"
+        private const val STATE_STOP_ID = "wkmc.stopId"
+        private const val STATE_ORIGIN_LAT = "wkmc.originLat"
+        private const val STATE_ORIGIN_LON = "wkmc.originLon"
+        private const val STATE_DEST_LAT = "wkmc.destLat"
+        private const val STATE_DEST_LON = "wkmc.destLon"
+        private const val STATE_STYLE_URL = "wkmc.styleUrl"
+        private const val STATE_ROUTING_BASE_URL = "wkmc.routingBaseUrl"
+    }
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val routeClient = ValhallaRouteClient()
+    private var navigationView: NavigationView? = null
+    private var finished = false
+    private var navigationViewCreated = false
+    private var navigationReady = false
+    private var pendingRoute: org.maplibre.navigation.core.models.DirectionsRoute? = null
+    private var styleUrl = DEFAULT_STYLE_URL
+    private var routingBaseUrl = DEFAULT_ROUTING_BASE_URL
+    private var styleLoaded = false
+    private var styleTimeoutRunnable: Runnable? = null
+    private var failureCode: ValhallaRouteErrorCode? = null
+    private var failureMessage: String? = null
+    private var navigationRoot: FrameLayout? = null
+    private var startButton: Button? = null
+    private var statusText: TextView? = null
+    private var stopId = ""
+    private var originLat = Double.NaN
+    private var originLon = Double.NaN
+    private var destLat = Double.NaN
+    private var destLon = Double.NaN
+    private var bottomSystemInset = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        Log.d(TAG, "onCreate: initializing MapLibre")
+        MapLibre.getInstance(this)
+        super.onCreate(savedInstanceState)
+        stopId = savedInstanceState?.getString(STATE_STOP_ID)
+            ?: intent.getStringExtra(EXTRA_STOP_ID).orEmpty()
+        styleUrl = savedInstanceState?.getString(STATE_STYLE_URL)
+            ?: intent.getStringExtra(EXTRA_STYLE_URL).takeUnless { it.isNullOrBlank() }
+            ?: DEFAULT_STYLE_URL
+        routingBaseUrl = savedInstanceState?.getString(STATE_ROUTING_BASE_URL)
+            ?: intent.getStringExtra(EXTRA_ROUTING_BASE_URL).takeUnless { it.isNullOrBlank() }
+            ?: DEFAULT_ROUTING_BASE_URL
+        originLat = savedInstanceState?.getDouble(STATE_ORIGIN_LAT, Double.NaN)
+            ?: intent.getDoubleExtra(EXTRA_ORIGIN_LAT, Double.NaN)
+        originLon = savedInstanceState?.getDouble(STATE_ORIGIN_LON, Double.NaN)
+            ?: intent.getDoubleExtra(EXTRA_ORIGIN_LON, Double.NaN)
+        destLat = savedInstanceState?.getDouble(STATE_DEST_LAT, Double.NaN)
+            ?: intent.getDoubleExtra(EXTRA_DEST_LAT, Double.NaN)
+        destLon = savedInstanceState?.getDouble(STATE_DEST_LON, Double.NaN)
+            ?: intent.getDoubleExtra(EXTRA_DEST_LON, Double.NaN)
+
+        savedInstanceState?.getString(STATE_ROUTE_JSON)?.let { routeJson ->
+            try {
+                pendingRoute = org.maplibre.navigation.core.models.DirectionsRoute.fromJson(routeJson)
+                Log.d(TAG, "restored route and stop details from saved state")
+            } catch (error: Exception) {
+                Log.e(TAG, "route restore exception: ${error.message}", error)
+            }
+        }
+
+        if (!hasLocationPermission()) {
+            Log.e(TAG, "location permission missing")
+            finishWithError(ValhallaRouteErrorCode.PERMISSION, "Location permission is required for navigation")
+            return
+        }
+        Log.d(TAG, "creating NavigationView")
+        val root = FrameLayout(this)
+        navigationRoot = root
+        val view = NavigationView(this)
+        navigationView = view
+        view.onCreate(savedInstanceState)
+        navigationViewCreated = true
+        Log.d(TAG, "calling NavigationView.onCreate")
+        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        val attribution = TextView(this).apply {
+            text = "© OpenFreeMap contributors"
+            setTextColor(Color.DKGRAY)
+            setBackgroundColor(Color.WHITE)
+            setPadding(12, 6, 12, 6)
+            textSize = 11f
+        }
+        val attributionParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START)
+        attributionParams.setMargins(12, 0, 0, 12)
+        root.addView(attribution, attributionParams)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            bottomSystemInset = bars.bottom
+            root.setPadding(root.paddingLeft, bars.top, root.paddingRight, root.paddingBottom)
+            startButton?.parent?.let { parent ->
+                (parent as? View)?.setPadding(parent.paddingLeft, parent.paddingTop, parent.paddingRight, bars.bottom)
+            }
+            Log.d(TAG, "applied system bar insets: top=${bars.top}, bottom=${bars.bottom}")
+            insets
+        }
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
+        Log.d(TAG, "calling NavigationView.initialize")
+        view.initialize(this)
+        if (pendingRoute == null) {
+            fetchRouteAndStart()
+        } else {
+            showStartNavigationButton()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (navigationViewCreated) navigationView?.onStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (navigationViewCreated) navigationView?.onResume()
+    }
+
+    override fun onPause() {
+        if (navigationViewCreated) navigationView?.onPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (navigationViewCreated) navigationView?.onStop()
+        super.onStop()
+    }
+
+    override fun onLowMemory() {
+        if (navigationViewCreated) navigationView?.onLowMemory()
+        super.onLowMemory()
+    }
+
+    private fun fetchRouteAndStart() {
+        Log.d(TAG, "validating navigation coordinates")
+        if (listOf(originLat, originLon, destLat, destLon).any { it.isNaN() }) {
+            Log.e(TAG, "navigation coordinates are missing")
+            finishWithError(ValhallaRouteErrorCode.PARSE, "Navigation coordinates are missing")
+            return
+        }
+        executor.execute {
+            try {
+                Log.d(TAG, "fetching Valhalla route from $routingBaseUrl")
+                val parsed = routeClient.fetch(
+                    routingBaseUrl,
+                    ValhallaRouteRequest(originLat, originLon, destLat, destLon),
+                )
+                mainHandler.post {
+                    pendingRoute = parsed.route
+                    Log.d(TAG, "route parsed; waiting for map style")
+                    showStartNavigationButton()
+                    loadStyleIfReady()
+                }
+            } catch (error: ValhallaRouteException) {
+                Log.e(TAG, "Valhalla route failed: ${error.message}", error)
+                finishWithError(error.code, error.message)
+            } catch (error: Exception) {
+                Log.e(TAG, "unexpected route failure: ${error.message}", error)
+                finishWithError(ValhallaRouteErrorCode.NETWORK, error.message ?: "Route request failed")
+            }
+        }
+    }
+
+    override fun onNavigationReady(ready: Boolean) {
+        Log.d(TAG, "NavigationView ready=$ready")
+        if (!ready) {
+            finishWithError(ValhallaRouteErrorCode.PARSE, "MapLibre navigation could not initialize")
+            return
+        }
+        Log.d(TAG, "navigation ready")
+        navigationReady = true
+        showStartNavigationButton()
+        loadStyleIfReady()
+    }
+
+    private fun showStartNavigationButton() {
+        val root = navigationRoot ?: return
+        if (startButton != null) return
+        val status = TextView(this).apply {
+            text = "Route ready"
+            textSize = 16f
+            setTextColor(Color.DKGRAY)
+            setBackgroundColor(Color.WHITE)
+            setPadding(20, 14, 20, 14)
+        }
+        statusText = status
+        val button = Button(this).apply {
+            text = "Start navigation"
+            isEnabled = pendingRoute != null && styleLoaded
+            setOnClickListener {
+                Log.d(TAG, "Start navigation button tapped")
+                if (!navigationReady || !styleLoaded) {
+                    Log.d(TAG, "navigation start waiting for route/style readiness")
+                    status.text = "Loading map…"
+                    return@setOnClickListener
+                }
+                startNavigationIfReady()
+            }
+        }
+        startButton = button
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            setPadding(paddingLeft, paddingTop, paddingRight, bottomSystemInset)
+            addView(status)
+            addView(button)
+        }
+        val params = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+        params.setMargins(16, 0, 16, 24)
+        root.addView(panel, params)
+        updateStartControlState()
+    }
+
+    private fun updateStartControlState() {
+        val ready = pendingRoute != null && styleLoaded
+        startButton?.isEnabled = ready
+        statusText?.text = if (ready) "Route ready" else "Loading map…"
+    }
+
+    private fun loadStyleIfReady() {
+        if (!navigationReady || pendingRoute == null || styleLoaded) return
+        val view = navigationView ?: return
+        if (pendingRoute == null) return
+        Log.d(TAG, "loading navigation style day/night: $styleUrl")
+        executor.execute {
+            try {
+                checkStyleEndpoint(styleUrl)
+                mainHandler.post { applyStyle(view) }
+            } catch (error: ValhallaRouteException) {
+                finishWithError(error.code, error.message)
+            } catch (error: Exception) {
+                Log.e(TAG, "style load exception: ${error.message}", error)
+                finishWithError(ValhallaRouteErrorCode.NETWORK, error.message ?: "Map style request failed")
+            }
+        }
+    }
+
+    private fun startNavigationIfReady() {
+        val view = navigationView ?: return
+        val route = pendingRoute ?: return
+        if (!navigationReady || !styleLoaded) {
+            statusText?.text = "Loading map…"
+            return
+        }
+        startButton?.isEnabled = false
+        statusText?.text = "Loading map…"
+        Log.d(TAG, "navigation start requested")
+        startNavigation(view, route)
+    }
+
+    private fun checkStyleEndpoint(url: String) {
+        val connection = try {
+            URL(url).openConnection() as HttpURLConnection
+        } catch (error: UnknownHostException) {
+            val message = "Unable to resolve map style host '${URL(url).host}': ${error.message}"
+            Log.e(TAG, message, error)
+            throw ValhallaRouteException(ValhallaRouteErrorCode.NETWORK, message, error)
+        }
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                val message = "Map style server '$url' returned HTTP $status"
+                Log.e(TAG, message)
+                throw ValhallaRouteException(ValhallaRouteErrorCode.SERVER, message)
+            }
+            Log.d(TAG, "map style endpoint available: HTTP $status")
+        } catch (error: ValhallaRouteException) {
+            throw error
+        } catch (error: UnknownHostException) {
+            val message = "Unable to resolve map style host '${URL(url).host}': ${error.message}"
+            Log.e(TAG, message, error)
+            throw ValhallaRouteException(ValhallaRouteErrorCode.NETWORK, message, error)
+        } catch (error: SocketTimeoutException) {
+            val message = "Map style request to '$url' timed out after 10 seconds"
+            Log.e(TAG, message, error)
+            throw ValhallaRouteException(ValhallaRouteErrorCode.NETWORK, message, error)
+        } catch (error: Exception) {
+            val message = "Map style request to '$url' failed: ${error.message ?: "network error"}"
+            Log.e(TAG, message, error)
+            throw ValhallaRouteException(ValhallaRouteErrorCode.NETWORK, message, error)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun applyStyle(
+        view: NavigationView,
+    ) {
+        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap()
+        if (map == null) {
+            finishWithError(ValhallaRouteErrorCode.PARSE, "Map style failed: Navigation map is unavailable")
+            return
+        }
+        styleLoaded = false
+        Log.d(TAG, "requesting map style: $styleUrl")
+        try {
+            map.setStyle(styleUrl) {
+                try {
+                    Log.d(TAG, "map style loaded: $styleUrl")
+                    styleLoaded = true
+                    styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+                    Log.d(TAG, "style set (day/night): $styleUrl")
+                    updateStartControlState()
+                } catch (error: Exception) {
+                    Log.e(TAG, "style load exception: ${error.message}", error)
+                    finishWithError(ValhallaRouteErrorCode.PARSE, error.message ?: "Map style failed")
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "navigation start exception: ${error.message}", error)
+            finishWithError(ValhallaRouteErrorCode.PARSE, error.message ?: "Navigation start failed")
+        }
+        val timeout = Runnable {
+            if (!styleLoaded) {
+                val host = runCatching { java.net.URL(styleUrl).host }.getOrDefault(styleUrl)
+                val message = "Map style request to '$styleUrl' failed or timed out after ${STYLE_TIMEOUT_MS / 1000} seconds (host: $host)"
+                Log.e(TAG, message)
+                finishWithError(ValhallaRouteErrorCode.NETWORK, message)
+            }
+        }
+        styleTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, STYLE_TIMEOUT_MS)
+    }
+
+    private fun startNavigation(
+        view: NavigationView,
+        route: org.maplibre.navigation.core.models.DirectionsRoute,
+    ) {
+        try {
+            val options = NavigationViewOptions.builder()
+                .directionsRoute(route)
+                .lightThemeResId(R.style.WkmcNavigationViewLight)
+                .darkThemeResId(R.style.WkmcNavigationViewDark)
+                .navigationOptions(MapLibreNavigationOptions())
+                .navigationListener(this)
+                .locationEngine(GoogleLocationEngine(this, Looper.getMainLooper()))
+                .build()
+            Log.d(TAG, "starting turn-by-turn navigation")
+            view.startNavigation(options)
+            Log.d(TAG, "navigation started")
+        } catch (error: Exception) {
+            Log.e(TAG, "navigation start exception: ${error.message}", error)
+            finishWithError(ValhallaRouteErrorCode.PARSE, error.message ?: "Navigation start failed")
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean =
+        ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun finishWithError(code: ValhallaRouteErrorCode, message: String) {
+        Log.e(TAG, "navigation failure [$code]: $message")
+        mainHandler.post {
+            showFailureOnScreen(code, message)
+        }
+    }
+
+    private fun showFailureOnScreen(code: ValhallaRouteErrorCode, message: String) {
+        if (finished) return
+        failureCode = code
+        failureMessage = message
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 48, 32, 32)
+            setBackgroundColor(Color.WHITE)
+        }
+        content.addView(TextView(this).apply {
+            text = "Navigation failed"
+            textSize = 24f
+            setTextColor(Color.BLACK)
+        })
+        content.addView(TextView(this).apply {
+            text = "[$code]\\n$message"
+            textSize = 16f
+            setTextColor(Color.DKGRAY)
+            setPadding(0, 24, 0, 24)
+        })
+        content.addView(Button(this).apply {
+            text = "Back to app"
+            setOnClickListener {
+                finishOnce(hashMapOf(
+                    "status" to "error",
+                    "code" to (failureCode ?: ValhallaRouteErrorCode.NETWORK).name,
+                    "message" to (failureMessage ?: "Navigation failed"),
+                ))
+            }
+        })
+        setContentView(ScrollView(this).apply { addView(content) })
+    }
+
+    private fun finishOnce(result: HashMap<String, String>) {
+        if (finished) return
+        finished = true
+        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_RESULT, result))
+        finish()
+    }
+
+    override fun onCancelNavigation() {
+        Log.d(TAG, "navigation cancelled")
+        finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
+    }
+
+    override fun onNavigationFinished() {
+        Log.d(TAG, "navigation finished")
+        finishOnce(hashMapOf("status" to "success", "code" to "COMPLETED"))
+    }
+
+    override fun onNavigationRunning() = Unit
+
+    @Deprecated("Use OnBackInvokedDispatcher in new code")
+    override fun onBackPressed() {
+        Log.d(TAG, "back pressed")
+        if (failureCode != null) {
+            finishOnce(hashMapOf(
+                "status" to "error",
+                "code" to failureCode!!.name,
+                "message" to (failureMessage ?: "Navigation failed"),
+            ))
+            return
+        }
+        navigationView?.stopNavigation()
+        finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
+    }
+
+    override fun onDestroy() {
+        Log.d(TAG, "onDestroy")
+        styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        if (navigationViewCreated) navigationView?.onDestroy()
+        navigationViewCreated = false
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        Log.d(TAG, "saving route and stop details for configuration change")
+        pendingRoute?.let { outState.putString(STATE_ROUTE_JSON, it.toJson()) }
+        outState.putString(STATE_STOP_ID, stopId)
+        outState.putDouble(STATE_ORIGIN_LAT, originLat)
+        outState.putDouble(STATE_ORIGIN_LON, originLon)
+        outState.putDouble(STATE_DEST_LAT, destLat)
+        outState.putDouble(STATE_DEST_LON, destLon)
+        outState.putString(STATE_STYLE_URL, styleUrl)
+        outState.putString(STATE_ROUTING_BASE_URL, routingBaseUrl)
+        super.onSaveInstanceState(outState)
+    }
+}

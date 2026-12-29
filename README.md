@@ -39,7 +39,7 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 |   |-- https_stop_sync.dart    Stop fetch and offline cache
 |   |-- app_controller.dart     App lifecycle/controller
 |   |-- screens/                Login, BLE, stops, reading
-|   |-- route_service.dart      OSRM routes with offline straight-line fallback
+|   |-- route_service.dart      Valhalla routes with encoded-geometry fallback
 |   |-- screens/home_screen.dart Logged-in app shell and queue overview
 |   `-- screens/route_stop_screen.dart Map/list route view
 |   `-- main.dart
@@ -68,8 +68,12 @@ logs in with a truck account, and sends them to the backend over HTTPS.
   captured.
 - `flutter_map` displays stops, geofence circles, the driver's GPS position,
   and a route to the selected stop using OpenStreetMap tiles.
-- OSRM road routing is used when online; the app falls back to a straight line
-  when routing is unavailable.
+- Valhalla road routing is used when online with the `truck` costing profile;
+  encoded OSRM-format geometry is decoded for the map preview and the app falls
+  back to a straight line when routing is unavailable.
+- Native Android turn-by-turn navigation is launched through the
+  `wastekmc/navigation` MethodChannel. It uses the same Valhalla base URL,
+  MapLibre Navigation 5.0.1, voice guidance, and off-route detection.
 - `url_launcher` opens external turn-by-turn navigation for a selected stop.
 - Launcher icons and Android splash screens are generated from the root
   `icon.png` using `flutter_launcher_icons` and `flutter_native_splash`.
@@ -240,9 +244,22 @@ The Stops view includes:
 - Map/list toggle with pending, done, and missed stop styling.
 - Radius circles for every stop.
 - Live GPS marker refreshed periodically.
-- Selected-stop route line, with OSRM road routing and offline straight-line
+- Selected-stop route line, with Valhalla road routing and offline straight-line
   fallback.
 - External Google Maps navigation buttons.
+- Native “Start Turn-by-Turn” navigation with GoogleLocationEngine on Android.
+
+The Valhalla base URL is passed at build time to both Dart and native Android:
+
+```powershell
+flutter run --dart-define=WASTE_KMC_ROUTING_BASE_URL=https://your-routing-server
+```
+
+The request posts to `/route` with `costing: "truck"`, `format: "osrm"`,
+`banner_instructions: true`, `voice_instructions: true`, and
+`directions_options.language: "en-GB"`. The native Activity returns a
+structured success, cancelled, or error result to Flutter. Route-fetch errors
+leave the Flutter map preview available as a fallback.
 
 Build with the HTTPS backend URL:
 

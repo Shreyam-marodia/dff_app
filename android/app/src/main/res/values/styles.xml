@@ -19,4 +19,15 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
+    <style name="TurnByTurnNavigationTheme" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#176B45</item>
+    </style>
+    <string name="wkmc_navigation_style_url">https://tiles.openfreemap.org/styles/liberty</string>
+    <style name="WkmcNavigationViewLight" parent="NavigationViewLight">
+        <item name="navigationViewMapStyle">@string/wkmc_navigation_style_url</item>
+    </style>
+    <style name="WkmcNavigationViewDark" parent="NavigationViewDark">
+        <item name="navigationViewMapStyle">@string/wkmc_navigation_style_url</item>
+    </style>
 </resources>
