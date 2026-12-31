@@ -625,7 +625,6 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 val summary = NavigationSessionState.summary(sessionRoute)
                 Log.d(TAG, "session route set: steps=${summary.stepCount} pointCount=${summary.pointCount}")
                 logRouteShape("library session", sessionRoute)
-                drawRouteAfterSession(view, sessionRoute, "after route call")
             } else {
                 Log.e(TAG, "session route set: missing")
             }
