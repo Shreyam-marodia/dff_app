@@ -4,6 +4,48 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
+double lookaheadMetersForSpeed(double speedMps) {
+  final speed = speedMps < 0.8333333333 ? 10 / 3.6 : speedMps;
+  return (speed * 45).clamp(300, 2000).toDouble();
+}
+
+double lookaheadZoom({
+  required double latitude,
+  required double viewHeightDp,
+  required double lookaheadMeters,
+}) {
+  final raw = log(78271.52 * cos(latitude * pi / 180) * 0.6 * viewHeightDp /
+          lookaheadMeters) /
+      ln2;
+  return raw.clamp(14, 18).toDouble();
+}
+
+List<LatLng> visibleRouteForLookahead(
+  List<LatLng> route,
+  double lookaheadMeters,
+) {
+  if (route.length < 2) return route;
+  const distance = Distance();
+  final visible = <LatLng>[route.first];
+  var total = 0.0;
+  for (var index = 1; index < route.length; index++) {
+    final segment = distance.as(LengthUnit.Meter, route[index - 1], route[index]);
+    if (total + segment >= lookaheadMeters) {
+      final fraction = (lookaheadMeters - total) / segment;
+      final previous = route[index - 1];
+      final current = route[index];
+      visible.add(LatLng(
+        previous.latitude + (current.latitude - previous.latitude) * fraction,
+        previous.longitude + (current.longitude - previous.longitude) * fraction,
+      ));
+      return visible;
+    }
+    visible.add(route[index]);
+    total += segment;
+  }
+  return visible;
+}
+
 class RouteBounds {
   const RouteBounds({
     required this.minLat,

@@ -57,14 +57,14 @@ class MainActivity : FlutterActivity() {
                         .include(LatLng(maxLat!!, maxLon!!))
                         .build()
                     val tileEstimate = estimateTileCount(bounds)
-                    Log.d("WKMC_NAV", "offline region requested: bbox=$bounds tiles=$tileEstimate zoom=12..16")
+                    Log.d("WKMC_NAV", "offline region requested: bbox=$bounds tiles=$tileEstimate zoom=14..18")
                     if (tileEstimate > 2000) {
                         Log.d("WKMC_NAV", "offline region skipped: estimated tiles $tileEstimate exceeds cap 2000")
                         result.success(mapOf("status" to "skipped", "tiles" to tileEstimate))
                         return@setMethodCallHandler
                     }
                     deleteOfflineRegion {
-                        val definition = OfflineTilePyramidRegionDefinition(styleUrl, bounds, 12.0, 16.0, 1f)
+                        val definition = OfflineTilePyramidRegionDefinition(styleUrl, bounds, 14.0, 18.0, 1f)
                         OfflineManager.getInstance(this).createOfflineRegion(
                             definition,
                             "wastekmc-route".toByteArray(),
@@ -139,6 +139,7 @@ class MainActivity : FlutterActivity() {
                     putExtra(TurnByTurnNavigationActivity.EXTRA_STOP_ID, args?.get("stopId") as? String)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_ORIGIN_LAT, (args?.get("originLat") as? Number)?.toDouble() ?: Double.NaN)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_ORIGIN_LON, (args?.get("originLon") as? Number)?.toDouble() ?: Double.NaN)
+                    putExtra(TurnByTurnNavigationActivity.EXTRA_ORIGIN_SPEED_MPS, (args?.get("originSpeedMps") as? Number)?.toDouble() ?: 0.0)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_DEST_LAT, (args?.get("destLat") as? Number)?.toDouble() ?: Double.NaN)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_DEST_LON, (args?.get("destLon") as? Number)?.toDouble() ?: Double.NaN)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_STYLE_URL, args?.get("styleUrl") as? String)
@@ -180,7 +181,7 @@ class MainActivity : FlutterActivity() {
             return (0.5 - kotlin.math.ln((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * (1L shl zoom)
         }
         var total = 0L
-        for (zoom in 12..16) {
+        for (zoom in 14..18) {
             val width = (kotlin.math.floor(x(bounds.longitudeEast, zoom)) - kotlin.math.floor(x(bounds.longitudeWest, zoom)) + 1).toLong()
             val height = (kotlin.math.floor(y(bounds.latitudeSouth, zoom)) - kotlin.math.floor(y(bounds.latitudeNorth, zoom)) + 1).toLong()
             total += width.coerceAtLeast(0) * height.coerceAtLeast(0)

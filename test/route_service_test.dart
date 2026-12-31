@@ -27,6 +27,30 @@ class _Client extends http.BaseClient {
 }
 
 void main() {
+  test('lookahead uses fallback, normal speed, and clamps', () {
+    expect(lookaheadMetersForSpeed(3 / 3.6), 300);
+    expect(lookaheadMetersForSpeed(10 / 3.6), 300);
+    expect(lookaheadMetersForSpeed(50 / 3.6), 625);
+    expect(lookaheadMetersForSpeed(100 / 3.6), 1250);
+    expect(lookaheadMetersForSpeed(200 / 3.6), 2000);
+  });
+
+  test('lookahead zoom uses 512px formula and clamps 14 to 18', () {
+    const latitude = 22.5726;
+    expect(lookaheadZoom(latitude: latitude, viewHeightDp: 800, lookaheadMeters: 300), closeTo(16.8, 0.2));
+    expect(lookaheadZoom(latitude: latitude, viewHeightDp: 800, lookaheadMeters: 625), closeTo(15.8, 0.2));
+    expect(lookaheadZoom(latitude: latitude, viewHeightDp: 800, lookaheadMeters: 1250), closeTo(14.8, 0.2));
+    expect(lookaheadZoom(latitude: latitude, viewHeightDp: 800, lookaheadMeters: 2000), closeTo(14.1, 0.2));
+    expect(lookaheadZoom(latitude: latitude, viewHeightDp: 800, lookaheadMeters: 1), 18);
+  });
+
+  test('visible route cuts at lookahead and keeps a short route intact', () {
+    final route = [const LatLng(0, 0), const LatLng(0, 0.001), const LatLng(0, 0.002)];
+    final cut = visibleRouteForLookahead(route, 100);
+    expect(cut.length, 2);
+    expect(cut.last.longitude, greaterThan(0));
+    expect(visibleRouteForLookahead(route, 1000).length, 3);
+  });
   test('route bounds add approximately one kilometre padding', () {
     const bounds = RouteBounds(
       minLat: 22.0,

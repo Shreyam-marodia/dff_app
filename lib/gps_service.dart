@@ -5,12 +5,14 @@ class GpsPosition {
     required this.lat,
     required this.lon,
     required this.accuracyM,
+    this.speedMps = 0,
     required this.isMocked,
   });
 
   final double lat;
   final double lon;
   final double accuracyM;
+  final double speedMps;
   final bool isMocked;
 }
 
@@ -96,6 +98,7 @@ class GpsService {
       lat: position.latitude,
       lon: position.longitude,
       accuracyM: position.accuracy,
+      speedMps: position.speed,
       isMocked: position.isMocked,
     );
   }

@@ -26,6 +26,8 @@ import org.maplibre.navigation.android.navigation.ui.v5.OnNavigationReadyCallbac
 import org.maplibre.navigation.android.navigation.ui.v5.listeners.NavigationListener
 import org.maplibre.android.MapLibre
 import org.maplibre.navigation.core.navigation.MapLibreNavigationOptions
+import org.maplibre.android.camera.CameraPosition
+import com.example.ddf_app.navigation.NavigationCameraMath
 import org.maplibre.navigation.location.gms.GoogleLocationEngine
 import com.example.ddf_app.navigation.ValhallaRouteClient
 import com.example.ddf_app.navigation.ValhallaRouteErrorCode
@@ -43,6 +45,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         const val EXTRA_STOP_ID = "stopId"
         const val EXTRA_ORIGIN_LAT = "originLat"
         const val EXTRA_ORIGIN_LON = "originLon"
+        const val EXTRA_ORIGIN_SPEED_MPS = "originSpeedMps"
         const val EXTRA_DEST_LAT = "destLat"
         const val EXTRA_DEST_LON = "destLon"
         const val EXTRA_STYLE_URL = "styleUrl"
@@ -85,6 +88,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var stopId = ""
     private var originLat = Double.NaN
     private var originLon = Double.NaN
+    private var originSpeedMps = 0.0
     private var destLat = Double.NaN
     private var destLon = Double.NaN
     private var bottomSystemInset = 0
@@ -106,6 +110,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             ?: intent.getDoubleExtra(EXTRA_ORIGIN_LAT, Double.NaN)
         originLon = savedInstanceState?.getDouble(STATE_ORIGIN_LON, Double.NaN)
             ?: intent.getDoubleExtra(EXTRA_ORIGIN_LON, Double.NaN)
+        originSpeedMps = savedInstanceState?.getDouble("wkmc.originSpeedMps", 0.0)
+            ?: intent.getDoubleExtra(EXTRA_ORIGIN_SPEED_MPS, 0.0)
         destLat = savedInstanceState?.getDouble(STATE_DEST_LAT, Double.NaN)
             ?: intent.getDoubleExtra(EXTRA_DEST_LAT, Double.NaN)
         destLon = savedInstanceState?.getDouble(STATE_DEST_LON, Double.NaN)
@@ -157,7 +163,16 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
         Log.d(TAG, "calling NavigationView.initialize")
-        view.initialize(this)
+        val viewHeightDp = resources.displayMetrics.heightPixels.toDouble() /
+            resources.displayMetrics.density.toDouble()
+        val lookahead = NavigationCameraMath.lookaheadMeters(originSpeedMps)
+        val zoom = NavigationCameraMath.zoom(originLat, viewHeightDp, lookahead)
+        Log.d(TAG, "camera speed=${originSpeedMps}m/s lookahead=${lookahead}m zoom=${zoom} viewHeightDp=${viewHeightDp}")
+        val initialCamera = CameraPosition.Builder()
+            .target(org.maplibre.android.geometry.LatLng(originLat, originLon))
+            .zoom(zoom)
+            .build()
+        view.initialize(this, initialCamera)
         scheduleStartupTimeout()
         if (pendingRoute == null) {
             fetchRouteAndStart()
@@ -552,6 +567,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         outState.putString(STATE_STOP_ID, stopId)
         outState.putDouble(STATE_ORIGIN_LAT, originLat)
         outState.putDouble(STATE_ORIGIN_LON, originLon)
+        outState.putDouble("wkmc.originSpeedMps", originSpeedMps)
         outState.putDouble(STATE_DEST_LAT, destLat)
         outState.putDouble(STATE_DEST_LON, destLon)
         outState.putString(STATE_STYLE_URL, styleUrl)

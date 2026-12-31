@@ -53,6 +53,7 @@ class NativeNavigationService {
           'stopId': stopId,
           'originLat': gps.lat,
           'originLon': gps.lon,
+          'originSpeedMps': gps.speedMps,
           'destLat': destLat,
           'destLon': destLon,
           'styleUrl': _defaultStyleUrl,

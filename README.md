@@ -71,11 +71,15 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 - Valhalla road routing is used when online with the `truck` costing profile;
   encoded OSRM-format geometry is decoded for the map preview and the app falls
   back to a straight line when routing is unavailable.
+- Native navigation starts with a camera lookahead of speed × 45 seconds,
+  clamped to 300 m–2 km. Its 512-pixel zoom formula uses the logical map
+  height and clamps zoom to 14–18, with smooth changes limited to 0.5 zoom per
+  update.
 - The selected route is prefetched into a bounded MapLibre offline region with
-  1 km padding, zoom levels 12–16, and a 2,000-tile cap. The old region is
-  removed when the route changes, the stop is completed, or the screen closes.
-  Regions above the cap are skipped, so world-level zoom 0–11 tiles are not
-  requested.
+  1 km route padding, zoom levels 14–18, and a 2,000-tile cap. The actual tile
+  count is logged before download; regions above the cap are skipped. The old
+  region is removed when the route changes, the stop is completed, or the
+  screen closes.
 - Native Android turn-by-turn navigation is launched through the
   `wastekmc/navigation` MethodChannel. It uses the same Valhalla base URL,
   MapLibre Navigation 5.0.1, voice guidance, and off-route detection.
