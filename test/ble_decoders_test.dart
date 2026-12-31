@@ -84,4 +84,35 @@ void main() {
       isTrue,
     );
   });
+
+  test('decodes sensor tare and calibration bits', () {
+    final status = decodeSensorStatus([0x20]);
+    expect(status.tared, isTrue);
+    expect(status.calibrationRequired, isTrue);
+  });
+
+  test('decodes command states and calibrate status', () {
+    expect(decodeCommandState([3]), CommandState.done);
+    final bytes = [3, 2, 0, 0, 128, 63, 0, 0, 0, 0];
+    final status = decodeCalibrateStatus(bytes);
+    expect(status.state, CommandState.done);
+    expect(status.pointCount, 2);
+    expect(status.scale, 1.0);
+  });
+
+  test('encodes tare and calibration commands little endian', () {
+    expect(encodeTareCommand(force: false), [0x01]);
+    expect(encodeTareCommand(force: true), [0x02]);
+    expect(encodeCalibrateCommand(1, 0x0002c840), [
+      0x01,
+      0x40,
+      0xc8,
+      0x02,
+      0x00,
+    ]);
+    expect(encodeCalibrateCommand(2, 500), [0x02, 0xf4, 0x01, 0x00, 0x00]);
+    expect(encodeCalibrateCommand(3), [0x03]);
+    expect(encodeCalibrateCommand(4), [0x04]);
+    expect(encodeCalibrateCommand(5), [0x05]);
+  });
 }

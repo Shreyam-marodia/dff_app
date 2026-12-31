@@ -21,11 +21,19 @@ abstract final class WasteKmcGatt {
   static final Guid drySensorStatusUuid = Guid(
     '26ec1002-2e0e-47e1-9c57-c94f837ea11a',
   );
+  static final Guid dryTareUuid = Guid('26ec1003-2e0e-47e1-9c57-c94f837ea11a');
+  static final Guid dryCalibrateUuid = Guid(
+    '26ec1004-2e0e-47e1-9c57-c94f837ea11a',
+  );
   static final Guid wetWeightUuid = Guid(
     '26ec2001-2e0e-47e1-9c57-c94f837ea11a',
   );
   static final Guid wetSensorStatusUuid = Guid(
     '26ec2002-2e0e-47e1-9c57-c94f837ea11a',
+  );
+  static final Guid wetTareUuid = Guid('26ec2003-2e0e-47e1-9c57-c94f837ea11a');
+  static final Guid wetCalibrateUuid = Guid(
+    '26ec2004-2e0e-47e1-9c57-c94f837ea11a',
   );
   static final Guid gasCompositionUuid = Guid(
     '26ec3001-2e0e-47e1-9c57-c94f837ea11a',

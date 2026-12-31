@@ -7,6 +7,15 @@ import 'ble_decoders.dart';
 import 'ble_state_store.dart';
 import 'gatt_spec.dart';
 
+class BinNotEmptyException implements Exception {
+  BinNotEmptyException(this.bin);
+
+  final String bin;
+
+  @override
+  String toString() => '$bin bin is not empty';
+}
+
 class WasteKmcBleSnapshot {
   const WasteKmcBleSnapshot({
     required this.deviceId,
@@ -88,10 +97,20 @@ class WasteKmcBleClient {
   final ValueNotifier<bool> isConnected = ValueNotifier(false);
   final ValueNotifier<bool> isMixAlertActive = ValueNotifier(false);
   final ValueNotifier<WasteKmcBleSnapshot?> snapshot = ValueNotifier(null);
+  final ValueNotifier<CommandState?> dryTareState = ValueNotifier(null);
+  final ValueNotifier<CommandState?> wetTareState = ValueNotifier(null);
+  final ValueNotifier<CalibrateStatus?> dryCalibrateStatus = ValueNotifier(
+    null,
+  );
+  final ValueNotifier<CalibrateStatus?> wetCalibrateStatus = ValueNotifier(
+    null,
+  );
 
   BluetoothDevice? _device;
   StreamSubscription<BluetoothConnectionState>? _connectionSubscription;
   final List<StreamSubscription<List<int>>> _characteristicSubscriptions = [];
+  final List<StreamSubscription<List<int>>> _debugCharacteristicSubscriptions =
+      [];
   Timer? _reconnectTimer;
   bool _connectInProgress = false;
   bool _disposed = false;
@@ -142,10 +161,15 @@ class WasteKmcBleClient {
       await subscription.cancel();
     }
     _characteristicSubscriptions.clear();
+    await closeCalibrationDebug();
     await _device?.disconnect();
     isConnected.dispose();
     isMixAlertActive.dispose();
     snapshot.dispose();
+    dryTareState.dispose();
+    wetTareState.dispose();
+    dryCalibrateStatus.dispose();
+    wetCalibrateStatus.dispose();
   }
 
   Future<void> _connectAndConfigure() async {
@@ -213,6 +237,14 @@ class WasteKmcBleClient {
         dryService,
         WasteKmcGatt.drySensorStatusUuid,
       )
+      ..[WasteKmcGatt.dryTareUuid] = _findCharacteristic(
+        dryService,
+        WasteKmcGatt.dryTareUuid,
+      )
+      ..[WasteKmcGatt.dryCalibrateUuid] = _findCharacteristic(
+        dryService,
+        WasteKmcGatt.dryCalibrateUuid,
+      )
       ..[WasteKmcGatt.wetWeightUuid] = _findCharacteristic(
         wetService,
         WasteKmcGatt.wetWeightUuid,
@@ -220,6 +252,14 @@ class WasteKmcBleClient {
       ..[WasteKmcGatt.wetSensorStatusUuid] = _findCharacteristic(
         wetService,
         WasteKmcGatt.wetSensorStatusUuid,
+      )
+      ..[WasteKmcGatt.wetTareUuid] = _findCharacteristic(
+        wetService,
+        WasteKmcGatt.wetTareUuid,
+      )
+      ..[WasteKmcGatt.wetCalibrateUuid] = _findCharacteristic(
+        wetService,
+        WasteKmcGatt.wetCalibrateUuid,
       )
       ..[WasteKmcGatt.gasCompositionUuid] = _findCharacteristic(
         inspectionService,
@@ -240,6 +280,8 @@ class WasteKmcBleClient {
 
     await _subscribe(WasteKmcGatt.drySensorStatusUuid);
     await _subscribe(WasteKmcGatt.wetSensorStatusUuid);
+    await _subscribe(WasteKmcGatt.dryTareUuid);
+    await _subscribe(WasteKmcGatt.wetTareUuid);
     await _subscribe(WasteKmcGatt.mixAlertUuid);
     await _subscribe(WasteKmcGatt.sortDoneUuid);
     await _subscribe(WasteKmcGatt.deviceStatusUuid);
@@ -251,10 +293,14 @@ class WasteKmcBleClient {
     await _readCharacteristic(WasteKmcGatt.sortDoneUuid, initial: true);
     await _readCharacteristic(WasteKmcGatt.mixAlertUuid, initial: true);
     await _readCharacteristic(WasteKmcGatt.deviceStatusUuid);
+    await _readCharacteristic(WasteKmcGatt.dryTareUuid);
+    await _readCharacteristic(WasteKmcGatt.wetTareUuid);
+    await _readCharacteristic(WasteKmcGatt.dryCalibrateUuid);
+    await _readCharacteristic(WasteKmcGatt.wetCalibrateUuid);
     await readWeightsAndGas();
   }
 
-  Future<void> _subscribe(Guid uuid) async {
+  Future<void> _subscribe(Guid uuid, {bool debug = false}) async {
     final characteristic = _characteristics[uuid];
     if (characteristic == null) {
       throw StateError('Missing characteristic $uuid');
@@ -262,8 +308,158 @@ class WasteKmcBleClient {
     final subscription = characteristic.lastValueStream.listen(
       (value) => unawaited(_handleCharacteristic(uuid, value)),
     );
-    _characteristicSubscriptions.add(subscription);
+    (debug ? _debugCharacteristicSubscriptions : _characteristicSubscriptions)
+        .add(subscription);
     await characteristic.setNotifyValue(true);
+  }
+
+  Future<void> openCalibrationDebug() async {
+    await _subscribe(
+      WasteKmcGatt.dryCalibrateUuid,
+      debug: true,
+    ); // DEBUG-CALIBRATE
+    await _subscribe(
+      WasteKmcGatt.wetCalibrateUuid,
+      debug: true,
+    ); // DEBUG-CALIBRATE
+    await _readCharacteristic(WasteKmcGatt.dryCalibrateUuid); // DEBUG-CALIBRATE
+    await _readCharacteristic(WasteKmcGatt.wetCalibrateUuid); // DEBUG-CALIBRATE
+  }
+
+  Future<void> closeCalibrationDebug() async {
+    for (final subscription in _debugCharacteristicSubscriptions) {
+      // DEBUG-CALIBRATE
+      await subscription.cancel(); // DEBUG-CALIBRATE
+    }
+    _debugCharacteristicSubscriptions.clear(); // DEBUG-CALIBRATE
+    for (final uuid in [
+      WasteKmcGatt.dryCalibrateUuid,
+      WasteKmcGatt.wetCalibrateUuid,
+    ]) {
+      // DEBUG-CALIBRATE
+      await _characteristics[uuid]?.setNotifyValue(false); // DEBUG-CALIBRATE
+    }
+  }
+
+  Future<void> tareBoth({bool force = false}) async {
+    await Future.wait([
+      // TARE
+      tareBin(dry: true, force: force), // TARE
+      tareBin(dry: false, force: force), // TARE
+    ]); // TARE
+  }
+
+  Future<void> tareBin({required bool dry, bool force = false}) async {
+    final notifier = dry ? dryTareState : wetTareState; // TARE
+    final uuid = dry
+        ? WasteKmcGatt.dryTareUuid
+        : WasteKmcGatt.wetTareUuid; // TARE
+    notifier.value = CommandState.busy; // TARE
+    await _writeCommandWithBondRetry(
+      uuid,
+      encodeTareCommand(force: force),
+    ); // TARE
+    final deadline = DateTime.now().add(const Duration(seconds: 15)); // TARE
+    while (DateTime.now().isBefore(deadline)) {
+      // TARE
+      final state = notifier.value; // TARE
+      if (state == CommandState.done) return; // TARE
+      if (state == CommandState.unstable) {
+        // TARE
+        throw StateError(
+          'Unstable: stop the engine or wait, then retry',
+        ); // TARE
+      }
+      if (state == CommandState.sensorFault) {
+        // TARE
+        throw StateError('Sensor fault'); // TARE
+      }
+      if (state == CommandState.binNotEmpty && !force) {
+        // TARE
+        throw BinNotEmptyException(dry ? 'Dry' : 'Wet'); // TARE
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100)); // TARE
+    }
+    throw TimeoutException('${dry ? 'Dry' : 'Wet'} tare timed out'); // TARE
+  }
+
+  Future<void> quickCalibrate({
+    required bool dry,
+    required int massGrams,
+  }) => // DEBUG-CALIBRATE
+      _quickCalibrateAndRead(dry: dry, massGrams: massGrams); // DEBUG-CALIBRATE
+
+  Future<void> _quickCalibrateAndRead({
+    // DEBUG-CALIBRATE
+    required bool dry, // DEBUG-CALIBRATE
+    required int massGrams, // DEBUG-CALIBRATE
+  }) async {
+    // DEBUG-CALIBRATE
+    await _writeCommandWithBondRetry(
+      // DEBUG-CALIBRATE
+      // DEBUG-CALIBRATE
+      dry
+          ? WasteKmcGatt.dryCalibrateUuid
+          : WasteKmcGatt.wetCalibrateUuid, // DEBUG-CALIBRATE
+      encodeCalibrateCommand(1, massGrams), // DEBUG-CALIBRATE
+    ); // DEBUG-CALIBRATE
+    await Future<void>.delayed(
+      const Duration(milliseconds: 500),
+    ); // DEBUG-CALIBRATE
+    await _readCharacteristic(
+      // DEBUG-CALIBRATE
+      dry
+          ? WasteKmcGatt.dryWeightUuid
+          : WasteKmcGatt.wetWeightUuid, // DEBUG-CALIBRATE
+    ); // DEBUG-CALIBRATE
+  } // DEBUG-CALIBRATE
+
+  Future<void> calibrateCommand({
+    required bool dry,
+    required int opcode,
+    int? massGrams,
+  }) => // DEBUG-CALIBRATE
+  _writeCommandWithBondRetry(
+    // DEBUG-CALIBRATE
+    dry
+        ? WasteKmcGatt.dryCalibrateUuid
+        : WasteKmcGatt.wetCalibrateUuid, // DEBUG-CALIBRATE
+    encodeCalibrateCommand(opcode, massGrams), // DEBUG-CALIBRATE
+  ); // DEBUG-CALIBRATE
+
+  Future<void> _writeCommandWithBondRetry(Guid uuid, List<int> value) async {
+    await _ensureBonded();
+    var retried = false;
+    while (true) {
+      try {
+        await _characteristics[uuid]!.write(value, withoutResponse: false);
+        return;
+      } catch (error) {
+        final text = error.toString().toLowerCase();
+        if (text.contains('0x80')) {
+          throw StateError('Device busy, wait for the result');
+        }
+        final needsBond = text.contains('0x05') || text.contains('0x0f');
+        if (!needsBond || retried) rethrow;
+        retried = true;
+        await _ensureBonded(force: true);
+      }
+    }
+  }
+
+  Future<void> _ensureBonded({bool force = false}) async {
+    final device = _device;
+    if (device == null) throw StateError('BLE device is not connected');
+    final dynamic nativeDevice = device;
+    if (!force) {
+      try {
+        final state = await nativeDevice.bondState.first;
+        if (state.toString().toLowerCase().contains('bonded')) return;
+      } catch (_) {
+        // Some platforms do not expose bondState; createBond is still required.
+      }
+    }
+    await nativeDevice.createBond();
   }
 
   Future<void> _clearCharacteristicSubscriptions() async {
@@ -295,6 +491,14 @@ class WasteKmcBleClient {
       _updateSnapshot(dryStatus: decodeSensorStatus(value));
     } else if (uuid == WasteKmcGatt.wetSensorStatusUuid) {
       _updateSnapshot(wetStatus: decodeSensorStatus(value));
+    } else if (uuid == WasteKmcGatt.dryTareUuid) {
+      dryTareState.value = decodeCommandState(value);
+    } else if (uuid == WasteKmcGatt.wetTareUuid) {
+      wetTareState.value = decodeCommandState(value);
+    } else if (uuid == WasteKmcGatt.dryCalibrateUuid) {
+      dryCalibrateStatus.value = decodeCalibrateStatus(value);
+    } else if (uuid == WasteKmcGatt.wetCalibrateUuid) {
+      wetCalibrateStatus.value = decodeCalibrateStatus(value);
     } else if (uuid == WasteKmcGatt.gasCompositionUuid) {
       _updateSnapshot(gasRaw: decodeGasComposition(value));
     } else if (uuid == WasteKmcGatt.mixAlertUuid) {
