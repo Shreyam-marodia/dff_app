@@ -58,6 +58,16 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 
 - Android-only Flutter app.
 - BLE connection remains in `lib/ble_service.dart` and `lib/gatt_spec.dart`.
+- The BLE screen includes a driver-facing Start-of-day tare for both bins. It
+  reads the device's tare status, writes tare commands with response, shows a
+  per-bin spinner with a 15-second timeout, and reports busy, unstable, sensor
+  fault, and bin-not-empty results.
+- A debug-only calibration screen is controlled by
+  `lib/debug/debug_flags.dart`. It supports quick calibration and multi-point
+  clear/add/solve/restore commands, displays calibration state, point count,
+  scale, RMS residual, and checks the calibrated weight against the entered
+  mass. Calibration notifications are subscribed only while that screen is
+  open.
 - GPS checks remain in `lib/gps_service.dart`.
 - `lib/reading_payload.dart` is the exact REST payload.
 - `lib/reading_queue.dart` stores readings before network use.

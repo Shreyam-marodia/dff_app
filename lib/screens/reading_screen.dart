@@ -3,7 +3,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:ui';
 
+import 'package:flutter/material.dart';
 import '../app_controller.dart';
 import '../stop_list.dart';
 import 'ble_connection_screen.dart';
@@ -94,26 +97,30 @@ class _ReadingScreenState extends State<ReadingScreen> {
                 if (snapshot == null) {
                   return const Text('Waiting for BLE values...');
                 }
-                   return Column(
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                       if (!widget.controller.bleClient.isConnected.value)
-                         Card(
-                           color: Theme.of(context).colorScheme.errorContainer,
-                           child: ListTile(
-                             leading: const Icon(Icons.bluetooth_disabled),
-                             title: const Text('Connect the ESP32-S3 to capture'),
-                             subtitle: const Text('Stops and maps remain available offline.'),
-                             trailing: TextButton(
-                               onPressed: () => Navigator.of(context).push(
-                                 MaterialPageRoute(
-                                   builder: (_) => BleConnectionScreen(controller: widget.controller),
-                                 ),
-                               ),
-                               child: const Text('Connect'),
-                             ),
-                           ),
-                         ),
+                    if (!widget.controller.bleClient.isConnected.value)
+                      Card(
+                        color: Theme.of(context).colorScheme.errorContainer,
+                        child: ListTile(
+                          leading: const Icon(Icons.bluetooth_disabled),
+                          title: const Text('Connect the ESP32-S3 to capture'),
+                          subtitle: const Text(
+                            'Stops and maps remain available offline.',
+                          ),
+                          trailing: TextButton(
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => BleConnectionScreen(
+                                  controller: widget.controller,
+                                ),
+                              ),
+                            ),
+                            child: const Text('Connect'),
+                          ),
+                        ),
+                      ),
                     Text(
                       'Dry ${(snapshot.dryWeightGrams ?? 0) / 1000.0}'
                       ' kg',

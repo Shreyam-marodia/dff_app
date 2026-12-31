@@ -4,56 +4,64 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Button
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.ProgressBar
-import android.speech.tts.TextToSpeech
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.example.ddf_app.navigation.NavigationCameraMath
+import com.example.ddf_app.navigation.NavigationCardFormatter
+import com.example.ddf_app.navigation.NavigationPhase
+import com.example.ddf_app.navigation.NavigationPhaseMachine
+import com.example.ddf_app.navigation.NavigationSessionState
+import com.example.ddf_app.navigation.ValhallaRouteClient
+import com.example.ddf_app.navigation.ValhallaRouteErrorCode
+import com.example.ddf_app.navigation.ValhallaRouteException
+import com.example.ddf_app.navigation.ValhallaRouteRequest
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.navigation.android.navigation.ui.v5.NavigationView
 import org.maplibre.navigation.android.navigation.ui.v5.NavigationViewOptions
 import org.maplibre.navigation.android.navigation.ui.v5.OnNavigationReadyCallback
 import org.maplibre.navigation.android.navigation.ui.v5.listeners.NavigationListener
 import org.maplibre.navigation.android.navigation.ui.v5.voice.SpeechAnnouncement
 import org.maplibre.navigation.android.navigation.ui.v5.voice.SpeechPlayer
-import org.maplibre.android.MapLibre
 import org.maplibre.navigation.core.navigation.MapLibreNavigationOptions
 import org.maplibre.navigation.core.routeprogress.ProgressChangeListener
-import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.LineLayer
-import org.maplibre.android.style.sources.GeoJsonSource
-import org.maplibre.android.style.expressions.Expression
-import com.example.ddf_app.navigation.NavigationCameraMath
-import com.example.ddf_app.navigation.NavigationCardFormatter
-import com.example.ddf_app.navigation.NavigationPhase
-import com.example.ddf_app.navigation.NavigationPhaseMachine
-import com.example.ddf_app.navigation.NavigationSessionState
 import org.maplibre.navigation.location.gms.GoogleLocationEngine
-import com.example.ddf_app.navigation.ValhallaRouteClient
-import com.example.ddf_app.navigation.ValhallaRouteErrorCode
-import com.example.ddf_app.navigation.ValhallaRouteException
-import com.example.ddf_app.navigation.ValhallaRouteRequest
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, OnNavigationReadyCallback {
     companion object {
@@ -75,7 +83,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         private const val STATE_ROUTE_JSON = "wkmc.routeJson"
         private const val STATE_STOP_ID = "wkmc.stopId"
         private const val STATE_ORIGIN_LAT = "wkmc.originLat"
-        private const val STATE_ORIGIN_LON = "wkmc.originLon"
+        const val STATE_ORIGIN_LON = "wkmc.originLon"
         private const val STATE_DEST_LAT = "wkmc.destLat"
         private const val STATE_DEST_LON = "wkmc.destLon"
         private const val STATE_STYLE_URL = "wkmc.styleUrl"
@@ -105,14 +113,17 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var failureCode: ValhallaRouteErrorCode? = null
     private var failureMessage: String? = null
     private var navigationRoot: FrameLayout? = null
+    private var attributionView: TextView? = null
     private var statusText: TextView? = null
     private var routeCard: TextView? = null
     private var preparingProgress: ProgressBar? = null
     private var controlPanel: LinearLayout? = null
+    private var actionRow: LinearLayout? = null
     private var preparationTitle: TextView? = null
     private var etaValue: TextView? = null
     private var distanceValue: TextView? = null
     private var speedValue: TextView? = null
+    private var navShellConfigured = false
     private var stopId = ""
     private var originLat = Double.NaN
     private var originLon = Double.NaN
@@ -180,6 +191,148 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
     }
 
+    private fun Int.dp(): Int = (this * resources.displayMetrics.density).toInt()
+
+    private fun isDarkMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun formatMetric(value: String, label: String): SpannableString {
+        val text = "$value\n$label"
+        val muted = if (isDarkMode()) Color.parseColor("#B0BEB6") else Color.parseColor("#54625A")
+        return SpannableString(text).apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, value.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(RelativeSizeSpan(1.12f), 0, value.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(RelativeSizeSpan(0.70f), value.length + 1, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(muted), value.length + 1, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun roundedBackground(fillColor: Int, radiusDp: Int, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(fillColor)
+            cornerRadius = radiusDp.dp().toFloat()
+            if (strokeColor != null) setStroke(1.dp(), strokeColor)
+        }
+
+    private fun measureTopBannerBottom(container: View): Int {
+        if (container !is ViewGroup || container.height <= 0 || container.width <= 0) return 0
+        var maxBottom = 0
+        val rootLoc = IntArray(2)
+        container.getLocationOnScreen(rootLoc)
+        fun walk(v: View) {
+            if (v.visibility != View.VISIBLE || v.alpha <= 0.1f || v.height <= 0 || v.width <= 0) return
+            if (v !== container && v.width >= container.width * 0.7 && v.height < container.height / 3) {
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                val relTop = loc[1] - rootLoc[1]
+                val relBottom = relTop + v.height
+                if (relTop <= 24.dp() && relBottom > maxBottom) {
+                    maxBottom = relBottom
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(container)
+        return maxBottom
+    }
+
+    private fun measureBottomOverlayHeight(container: View): Int {
+        if (container !is ViewGroup || container.height <= 0) return 0
+        var maxHeight = 0
+        val rootLoc = IntArray(2)
+        container.getLocationOnScreen(rootLoc)
+        fun walk(v: View) {
+            if (v.visibility != View.VISIBLE || v.alpha <= 0.1f || v.height <= 0 || v.width <= 0) return
+            val isFullHeightView = v.height >= container.height * 0.6
+            if (!isFullHeightView && v.height <= container.height / 2) {
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                val relTop = loc[1] - rootLoc[1]
+                val relBottom = relTop + v.height
+                if (relBottom >= container.height - 24.dp() && relTop > container.height / 2) {
+                    val occupied = container.height - relTop
+                    if (occupied > maxHeight) maxHeight = occupied
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(container)
+        return maxHeight
+    }
+
+    private fun updateAttributionPosition(panelHeight: Int) {
+        val attribution = attributionView ?: return
+        val params = attribution.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (driverStartedNavigation) {
+            positionActiveTopOverlays()
+            return
+        }
+        val extraGap = if (panelHeight > 0) panelHeight + 8.dp() else 0
+        val targetBottom = 12.dp() + extraGap
+        if (params.gravity != (Gravity.BOTTOM or Gravity.START) || params.bottomMargin != targetBottom) {
+            params.gravity = Gravity.BOTTOM or Gravity.START
+            params.setMargins(12.dp(), 0, 0, targetBottom)
+            attribution.layoutParams = params
+        }
+    }
+
+    private fun positionActiveTopOverlays() {
+        if (!driverStartedNavigation) return
+        val navView = navigationView ?: return
+        val bannerBottom = measureTopBannerBottom(navView)
+        val topOffset = if (bannerBottom > 0) bannerBottom + 10.dp() else 12.dp()
+        controlPanel?.let { panel ->
+            val params = panel.layoutParams as? FrameLayout.LayoutParams ?: return@let
+            val desiredGravity = Gravity.TOP or Gravity.END
+            if (params.gravity != desiredGravity || params.topMargin != topOffset || params.width != -2) {
+                params.width = -2
+                params.height = -2
+                params.gravity = desiredGravity
+                params.setMargins(0, topOffset, 10.dp(), 0)
+                panel.layoutParams = params
+            }
+        }
+        attributionView?.let { attribution ->
+            val params = attribution.layoutParams as? FrameLayout.LayoutParams ?: return@let
+            val desiredGravity = Gravity.TOP or Gravity.START
+            if (params.gravity != desiredGravity || params.topMargin != topOffset) {
+                params.gravity = desiredGravity
+                params.setMargins(10.dp(), topOffset, 0, 0)
+                attribution.layoutParams = params
+            }
+        }
+    }
+
+    private fun applyMapViewportPadding() {
+        val navView = navigationView ?: return
+        if (navView.height <= 0) return
+        val map = navView.retrieveNavigationmapLibreMap()?.retrieveMap() ?: return
+        val maxPad = navView.height / 3
+        val topPad: Int
+        val bottomPad: Int
+        if (driverStartedNavigation) {
+            val bannerBottom = measureTopBannerBottom(navView)
+            val measuredBottom = measureBottomOverlayHeight(navView)
+            topPad = bannerBottom.coerceIn(0, maxPad)
+            bottomPad = maxOf(measuredBottom + 24.dp(), 160.dp()).coerceAtMost(maxPad)
+        } else {
+            val prepHeight = controlPanel?.height ?: 0
+            topPad = 16.dp().coerceAtMost(maxPad)
+            bottomPad = (prepHeight + 28.dp()).coerceAtMost(maxPad)
+        }
+        runCatching {
+            val current = map.padding
+            if (current == null || current.size < 4 || current[1] != topPad || current[3] != bottomPad) {
+                map.setPadding(0, topPad, 0, bottomPad)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.d(TAG, "onCreate: initializing MapLibre")
         MapLibre.getInstance(this)
@@ -221,7 +374,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
         val restoringActivity = savedInstanceState != null
         Log.d(TAG, "creating NavigationView: restoredActivity=$restoringActivity existingView=${navigationView != null}")
-        val root = FrameLayout(this)
+        val dark = isDarkMode()
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(if (dark) Color.parseColor("#0F1512") else Color.parseColor("#F4F7F5"))
+        }
         navigationRoot = root
         val view = navigationView ?: (layoutInflater.inflate(R.layout.wkmc_navigation_view, root, false) as NavigationView).also {
             navigationView = it
@@ -230,23 +386,43 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         navigationViewCreated = true
         Log.d(TAG, "calling NavigationView.onCreate")
         root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (driverStartedNavigation) positionActiveTopOverlays()
+            applyMapViewportPadding()
+        }
         val attribution = TextView(this).apply {
             text = "© OpenFreeMap contributors"
-            setTextColor(Color.DKGRAY)
-            setBackgroundColor(Color.WHITE)
-            setPadding(12, 6, 12, 6)
-            textSize = 11f
+            setTextColor(if (dark) Color.parseColor("#DDE5E0") else Color.DKGRAY)
+            background = roundedBackground(
+                if (dark) Color.parseColor("#CC141B17") else Color.parseColor("#E6FFFFFF"),
+                8,
+            )
+            setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
+            textSize = 10f
         }
-        val attributionParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START)
-        attributionParams.setMargins(12, 0, 0, 12)
+        val attributionParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            setMargins(12.dp(), 0, 0, 12.dp())
+        }
+        attributionView = attribution
         root.addView(attribution, attributionParams)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            bottomSystemInset = bars.bottom
-            root.setPadding(root.paddingLeft, bars.top, root.paddingRight, root.paddingBottom)
-            controlPanel?.setPadding(controlPanel?.paddingLeft ?: 0, controlPanel?.paddingTop ?: 0,
-                controlPanel?.paddingRight ?: 0, bars.bottom + (controlPanel?.paddingBottom ?: 0))
-            Log.d(TAG, "applied system bar insets: top=${bars.top}, bottom=${bars.bottom}")
+            val cutouts = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val left = maxOf(bars.left, cutouts.left)
+            val top = maxOf(bars.top, cutouts.top)
+            val right = maxOf(bars.right, cutouts.right)
+            val bottom = maxOf(bars.bottom, cutouts.bottom)
+            bottomSystemInset = bottom
+            root.setPadding(left, top, right, bottom)
+            root.post {
+                if (driverStartedNavigation) {
+                    positionActiveTopOverlays()
+                } else {
+                    updateAttributionPosition(controlPanel?.height ?: 0)
+                }
+                applyMapViewportPadding()
+            }
+            Log.d(TAG, "applied system bar insets: left=$left, top=$top, right=$right, bottom=$bottom")
             insets
         }
         setContentView(root)
@@ -347,88 +523,147 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private fun showPreparationNavigationView() {
         val root = navigationRoot ?: return
         if (controlPanel != null) return
-        statusText = TextView(this).apply {
-            text = "Preparing route"
-            textSize = 16f
-            setTextColor(Color.DKGRAY)
-            setPadding(20, 14, 20, 14)
-        }
+        navShellConfigured = false
+        val dark = isDarkMode()
+        val surface = if (dark) Color.parseColor("#F018201B") else Color.parseColor("#F5FFFFFF")
+        val primaryText = if (dark) Color.parseColor("#F1F5F3") else Color.parseColor("#111A15")
+        val secondaryText = if (dark) Color.parseColor("#B0BEB6") else Color.parseColor("#54625A")
+        val outline = if (dark) Color.parseColor("#35433B") else Color.parseColor("#D5DED9")
+        val brandGreen = Color.parseColor("#176B45")
+
         preparationTitle = TextView(this).apply {
             text = "Preparing navigation…"
-            textSize = 24f
-            setTextColor(Color.BLACK)
-            setPadding(20, 14, 20, 14)
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(primaryText)
         }
-        preparingProgress = ProgressBar(this)
+        statusText = TextView(this).apply {
+            text = "Getting route…"
+            textSize = 13f
+            setTextColor(secondaryText)
+            setPadding(0, 2.dp(), 0, 8.dp())
+        }
+        preparingProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(-1, 4.dp()).apply {
+                setMargins(0, 0, 0, 8.dp())
+            }
+        }
         routeCard = TextView(this).apply {
-            setTextColor(Color.DKGRAY)
-            setPadding(20, 14, 20, 14)
+            textSize = 14f
+            setTextColor(primaryText)
+            setPadding(0, 0, 0, 12.dp())
         }
         val bubbleRow = LinearLayout(this).apply {
+            tag = "navigation_bubbles"
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            addView(bubble("--", "ETA").also { etaValue = it })
-            addView(bubble("--", "Distance").also { distanceValue = it })
-            addView(bubble("--", "Speed").also { speedValue = it })
+            addView(
+                bubble("--", "ETA").also { etaValue = it },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6.dp() },
+            )
+            addView(
+                bubble("--", "Distance").also { distanceValue = it },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6.dp() },
+            )
+            addView(
+                bubble("--", "Speed").also { speedValue = it },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
         }
-        bubbleRow.tag = "navigation_bubbles"
+        val cancelBtn = Button(this).apply {
+            tag = "cancel"
+            text = "Cancel"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(primaryText)
+            background = roundedBackground(Color.TRANSPARENT, 12, outline)
+            setPadding(16.dp(), 10.dp(), 16.dp(), 10.dp())
+            setOnClickListener {
+                Log.d(TAG, "preparation cancel source: Cancel button tap")
+                Log.d(TAG, "navigation preparation cancelled")
+                routeRequestCancelledByUser = true
+                navigationView?.stopNavigation()
+                speechPlayer?.onDestroy()
+                routeClient.cancel()
+                routeFuture?.cancel(true)
+                finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
+            }
+        }
+        val startBtn = Button(this).apply {
+            tag = "start_navigation"
+            text = "Start"
+            isAllCaps = false
+            textSize = 15f
+            isEnabled = false
+            alpha = 0.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBackground(brandGreen, 12)
+            setPadding(20.dp(), 10.dp(), 20.dp(), 10.dp())
+            setOnClickListener {
+                Log.d(TAG, "Start tapped: revealing prepared navigation view")
+                driverStartedNavigation = true
+                speechPlayer?.setMuted(false)
+                navigationStarted = true
+                showNavigationBubbleShell()
+                updateNavigationStatus()
+                Log.d(TAG, "Start calls: speechPlayer.setMuted(false), showNavigationBubbleShell(), updateNavigationStatus()")
+            }
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(cancelBtn, LinearLayout.LayoutParams(0, 46.dp(), 1f).apply { marginEnd = 8.dp() })
+            addView(startBtn, LinearLayout.LayoutParams(0, 46.dp(), 1.4f))
+        }
+        actionRow = buttons
+
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.WHITE)
-            setPadding(32, 32, 32, bottomSystemInset + 32)
+            background = roundedBackground(surface, 20, outline)
+            elevation = 10.dp().toFloat()
+            setPadding(16.dp(), 14.dp(), 16.dp(), 14.dp())
             addView(preparationTitle)
             addView(statusText)
             addView(preparingProgress)
             addView(routeCard)
             addView(bubbleRow)
-            addView(Button(context).apply {
-                tag = "start_navigation"
-                text = "Start"
-                isEnabled = false
-                setOnClickListener {
-                    Log.d(TAG, "Start tapped: revealing prepared navigation view")
-                    driverStartedNavigation = true
-                    speechPlayer?.setMuted(false)
-                    navigationStarted = true
-                    showNavigationBubbleShell()
-                    updateNavigationStatus()
-                    Log.d(TAG, "Start calls: speechPlayer.setMuted(false), showNavigationBubbleShell(), updateNavigationStatus()")
+            addView(buttons)
+            addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                if (!driverStartedNavigation) {
+                    updateAttributionPosition(view.height)
+                    applyMapViewportPadding()
                 }
-            })
-            addView(Button(context).apply {
-                tag = "cancel"
-                text = "Cancel"
-                setOnClickListener {
-                    Log.d(TAG, "preparation cancel source: Cancel button tap")
-                    Log.d(TAG, "navigation preparation cancelled")
-                    routeRequestCancelledByUser = true
-                    navigationView?.stopNavigation()
-                    speechPlayer?.onDestroy()
-                    routeClient.cancel()
-                    routeFuture?.cancel(true)
-                    finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
-                }
-            })
+            }
         }
         controlPanel = panel
-        root.addView(panel, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        val panelParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            setMargins(12.dp(), 0, 12.dp(), 12.dp())
+        }
+        root.addView(panel, panelParams)
+        panel.post {
+            updateAttributionPosition(panel.height)
+            applyMapViewportPadding()
+        }
         updateNavigationStatus()
     }
 
-    private fun bubble(value: String, label: String): TextView = TextView(this).apply {
-        text = "$value\n$label"
-        textSize = 14f
-        gravity = Gravity.CENTER
-        setTextColor(Color.BLACK)
-        background = GradientDrawable().apply {
-            setColor(Color.WHITE)
-            cornerRadius = 28f
-            setStroke(1, Color.LTGRAY)
+    private fun bubble(value: String, label: String): TextView {
+        val dark = isDarkMode()
+        return TextView(this).apply {
+            text = formatMetric(value, label)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(if (dark) Color.parseColor("#F1F5F3") else Color.parseColor("#111A15"))
+            background = roundedBackground(
+                if (dark) Color.parseColor("#222C26") else Color.parseColor("#F2F6F4"),
+                10,
+                if (dark) Color.parseColor("#35433B") else Color.parseColor("#DCE4DF"),
+            )
+            setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
         }
-        setPadding(18, 12, 18, 12)
-        (layoutParams as? LinearLayout.LayoutParams)?.setMargins(4, 4, 4, 4)
     }
 
     private fun updateNavigationStatus() {
@@ -438,31 +673,34 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         } else {
             0
         }
+        val ready = drawnFeatureCount > 0 && !driverStartedNavigation
         val status = when {
             failureCode != null -> failureMessage ?: "Navigation failed"
-            pendingRoute == null || routeLoading -> "Preparing route"
-            !styleLoaded -> "Loading map"
-            !previewSessionStarted -> "Preparing navigation…"
-            drawnFeatureCount == 0 -> "Preparing navigation…"
-            !driverStartedNavigation -> "Ready"
+            pendingRoute == null || routeLoading -> "Getting route…"
+            !styleLoaded -> "Loading map…"
+            !previewSessionStarted -> "Drawing route…"
+            drawnFeatureCount == 0 -> "Drawing route…"
+            !driverStartedNavigation -> "Ready to drive"
             else -> "Navigating"
         }
-        val stage = when {
-            failureCode != null -> "error"
-            pendingRoute == null || routeLoading -> "route not yet parsed"
-            !styleLoaded -> "style not yet loaded"
-            !previewSessionStarted -> "session not yet started"
-            drawnFeatureCount == 0 -> "route not yet drawn"
-            else -> "ready"
+        preparationTitle?.text = when {
+            failureCode != null -> "Navigation unavailable"
+            ready -> "Route ready"
+            driverStartedNavigation -> "Navigating"
+            else -> "Preparing navigation…"
         }
-        statusText?.text = if (status == "Ready" || status == "Navigating") status else "$status · $stage"
+        statusText?.text = status
+        preparingProgress?.visibility =
+            if (!ready && !driverStartedNavigation && failureCode == null) View.VISIBLE else View.GONE
         routeCard?.text = pendingRoute?.let {
-            "Total route: ${NavigationCardFormatter.distanceKm(it.distance)}\n" +
-                "Duration: ${NavigationCardFormatter.durationMinutes(it.duration)}"
-        } ?: "Route details will appear here"
+            "${NavigationCardFormatter.distanceKm(it.distance)}  •  ${NavigationCardFormatter.durationMinutes(it.duration)}"
+        } ?: "Calculating distance and ETA…"
         controlPanel?.findViewWithTag<Button>("start_navigation")?.apply {
-            isEnabled = drawnFeatureCount > 0 && !driverStartedNavigation
-            visibility = if (drawnFeatureCount > 0 && !driverStartedNavigation) View.VISIBLE else View.GONE
+            if (!driverStartedNavigation) {
+                isEnabled = ready
+                alpha = if (ready) 1f else 0.5f
+                visibility = View.VISIBLE
+            }
         }
         if (pendingRoute != null && readinessCallbackReceived && styleLoaded && !previewSessionStarted) {
             maybeStartNavigation()
@@ -566,6 +804,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     Log.d(TAG, "style set (day/night): $styleUrl")
                     Log.d(TAG, "style reload route handling: SDK NavigationMapRoute redraw is in effect")
                     Log.d(TAG, "style loaded; awaiting prepared preview session")
+                    applyMapViewportPadding()
                     waitForRouteSourceBeforeSession(view, 1)
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
@@ -644,6 +883,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             } else {
                 Log.e(TAG, "session route set: missing")
             }
+            view.post { applyMapViewportPadding() }
         } catch (error: Exception) {
             removeProgressListenerIfNeeded("start failure")
             Log.e(TAG, "navigation start exception: ${error.message}", error)
@@ -652,59 +892,78 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     private fun showNavigationBubbleShell() {
-        statusText?.text = "Navigating"
-        etaValue?.text = "--\nETA"
-        distanceValue?.text = "--\nDistance"
-        speedValue?.text = "--\nSpeed"
+        if (navShellConfigured) return
+        val panel = controlPanel ?: return
+        val bubbles = panel.findViewWithTag<LinearLayout>("navigation_bubbles") ?: return
+        val endBtn = panel.findViewWithTag<Button>("cancel")
+        val startBtn = panel.findViewWithTag<Button>("start_navigation")
+
+        preparationTitle?.visibility = View.GONE
+        statusText?.visibility = View.GONE
         preparingProgress?.visibility = View.GONE
         routeCard?.visibility = View.GONE
-        controlPanel?.findViewWithTag<View>("navigation_bubbles")?.visibility = View.VISIBLE
-        controlPanel?.findViewWithTag<Button>("cancel")?.apply {
+        startBtn?.visibility = View.GONE
+        actionRow?.visibility = View.GONE
+
+        val cardWidth = 96.dp()
+        panel.orientation = LinearLayout.VERTICAL
+        panel.gravity = Gravity.CENTER_HORIZONTAL
+        panel.setPadding(8.dp(), 8.dp(), 8.dp(), 8.dp())
+        panel.background = roundedBackground(
+            if (isDarkMode()) Color.parseColor("#E618201B") else Color.parseColor("#F0FFFFFF"),
+            16,
+            if (isDarkMode()) Color.parseColor("#35433B") else Color.parseColor("#D5DED9"),
+        )
+
+        bubbles.orientation = LinearLayout.VERTICAL
+        bubbles.gravity = Gravity.CENTER_HORIZONTAL
+        bubbles.visibility = View.VISIBLE
+        bubbles.layoutParams = LinearLayout.LayoutParams(-2, -2)
+
+        etaValue?.layoutParams = LinearLayout.LayoutParams(cardWidth, -2).apply { bottomMargin = 4.dp() }
+        distanceValue?.layoutParams = LinearLayout.LayoutParams(cardWidth, -2).apply { bottomMargin = 4.dp() }
+        speedValue?.layoutParams = LinearLayout.LayoutParams(cardWidth, -2).apply { bottomMargin = 6.dp() }
+
+        endBtn?.apply {
             text = "End"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            background = roundedBackground(Color.parseColor("#C62828"), 10)
+            setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
             visibility = View.VISIBLE
-        }
-        controlPanel?.let { panel ->
-            panel.gravity = Gravity.BOTTOM
-            panel.setPadding(24, 16, 24, bottomSystemInset + 16)
-            val params = panel.layoutParams as? FrameLayout.LayoutParams
-            params?.apply {
-                width = -1
-                height = -2
-                gravity = Gravity.BOTTOM
-                setMargins(16, 0, 16, 24)
-                panel.layoutParams = this
+            if (parent !== panel) {
+                (parent as? LinearLayout)?.removeView(this)
+                panel.addView(this, LinearLayout.LayoutParams(cardWidth, 36.dp()))
             }
+        }
+
+        etaValue?.text = formatMetric("--", "ETA")
+        distanceValue?.text = formatMetric("--", "Distance")
+        speedValue?.text = formatMetric("--", "Speed")
+        navShellConfigured = true
+        positionActiveTopOverlays()
+        navigationView?.post {
+            positionActiveTopOverlays()
+            applyMapViewportPadding()
         }
     }
 
     private fun updateProgressCard(speedMps: Double, distanceMeters: Double, durationSeconds: Double) {
-        showNavigationBubbleShell()
-        etaValue?.text = "${NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds)}\nETA"
-        distanceValue?.text = "${NavigationCardFormatter.distanceKm(distanceMeters)}\nDistance"
-        speedValue?.text = if (speedMps.isNaN()) "--\nSpeed" else "${NavigationCardFormatter.speedKmh(speedMps)}\nSpeed"
-        routeCard?.text = "${NavigationCardFormatter.distanceKm(distanceMeters)} remaining\n" +
-            "ETA ${NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds)}  • " +
-            "${NavigationCardFormatter.durationMinutes(durationSeconds)}  • " +
-            NavigationCardFormatter.speedKmh(speedMps)
-        controlPanel?.let { panel ->
-            panel.gravity = Gravity.BOTTOM
-            panel.setPadding(24, 16, 24, bottomSystemInset + 16)
-            preparingProgress?.visibility = View.GONE
-            panel.findViewWithTag<Button>("cancel")?.apply {
-                text = "End"
-                visibility = View.VISIBLE
-            }
-            panel.findViewWithTag<View>("navigation_bubbles")?.visibility = View.VISIBLE
-            routeCard?.visibility = View.GONE
-            val params = panel.layoutParams as? FrameLayout.LayoutParams
-            params?.apply {
-                width = -1
-                height = -2
-                gravity = Gravity.BOTTOM
-                setMargins(16, 0, 16, 24)
-                panel.layoutParams = this
-            }
-        }
+        if (!navShellConfigured) showNavigationBubbleShell()
+        etaValue?.text = formatMetric(
+            NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds),
+            "ETA",
+        )
+        distanceValue?.text = formatMetric(
+            NavigationCardFormatter.distanceKm(distanceMeters),
+            "Distance",
+        )
+        speedValue?.text = formatMetric(
+            if (speedMps.isNaN()) "--" else NavigationCardFormatter.speedKmh(speedMps),
+            "Speed",
+        )
+        positionActiveTopOverlays()
+        applyMapViewportPadding()
     }
 
     private fun drawRouteAfterSession(
@@ -862,37 +1121,58 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         if (finished) return
         failureCode = code
         failureMessage = message
+        val dark = isDarkMode()
+        val bg = if (dark) Color.parseColor("#0F1512") else Color.parseColor("#F4F7F5")
+        val primaryText = if (dark) Color.parseColor("#F1F5F3") else Color.parseColor("#111A15")
+        val secondaryText = if (dark) Color.parseColor("#B0BEB6") else Color.parseColor("#54625A")
+        val outline = if (dark) Color.parseColor("#35433B") else Color.parseColor("#D5DED9")
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 48, 32, 32)
-            setBackgroundColor(Color.WHITE)
+            setPadding(24.dp(), 48.dp(), 24.dp(), 24.dp())
+            setBackgroundColor(bg)
         }
         content.addView(TextView(this).apply {
             text = "Navigation failed"
             textSize = 24f
-            setTextColor(Color.BLACK)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(primaryText)
         })
         content.addView(TextView(this).apply {
-            text = "[$code]\\n$message"
-            textSize = 16f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, 24, 0, 24)
+            text = "[$code]\n$message"
+            textSize = 15f
+            setTextColor(secondaryText)
+            setPadding(0, 16.dp(), 0, 24.dp())
         })
-        content.addView(Button(this).apply {
-            text = "Retry"
-            setOnClickListener { retryNavigation() }
+        content.addView(
+            Button(this).apply {
+                text = "Retry"
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                background = roundedBackground(Color.parseColor("#176B45"), 14)
+                setOnClickListener { retryNavigation() }
+            },
+            LinearLayout.LayoutParams(-1, 48.dp()).apply { bottomMargin = 10.dp() },
+        )
+        content.addView(
+            Button(this).apply {
+                text = "Back to app"
+                isAllCaps = false
+                setTextColor(primaryText)
+                background = roundedBackground(Color.TRANSPARENT, 14, outline)
+                setOnClickListener {
+                    finishOnce(hashMapOf(
+                        "status" to "error",
+                        "code" to (failureCode ?: ValhallaRouteErrorCode.NETWORK).name,
+                        "message" to (failureMessage ?: "Navigation failed"),
+                    ))
+                }
+            },
+            LinearLayout.LayoutParams(-1, 48.dp()),
+        )
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(bg)
+            addView(content)
         })
-        content.addView(Button(this).apply {
-            text = "Back to app"
-            setOnClickListener {
-                finishOnce(hashMapOf(
-                    "status" to "error",
-                    "code" to (failureCode ?: ValhallaRouteErrorCode.NETWORK).name,
-                    "message" to (failureMessage ?: "Navigation failed"),
-                ))
-            }
-        })
-        setContentView(ScrollView(this).apply { addView(content) })
     }
 
     private fun retryNavigation() {
@@ -904,13 +1184,19 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         navigationStartRequested = false
         previewSessionStarted = false
         driverStartedNavigation = false
+        navShellConfigured = false
         speechPlayer?.setMuted(true)
         styleLoaded = false
         styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
         scheduleStartupTimeout()
-        navigationRoot?.let {
-            setContentView(it)
-            ViewCompat.requestApplyInsets(it)
+        navigationRoot?.let { root ->
+            controlPanel?.let(root::removeView)
+            controlPanel = null
+            actionRow = null
+            showPreparationNavigationView()
+            updateAttributionPosition(0)
+            setContentView(root)
+            ViewCompat.requestApplyInsets(root)
         }
         updateNavigationStatus()
         if (pendingRoute == null) {
@@ -958,7 +1244,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         previewSessionStarted = true
         navigationStartRequested = false
         Log.d(TAG, "navigation session running")
-        if (driverStartedNavigation) showNavigationBubbleShell()
+        if (driverStartedNavigation) {
+            showNavigationBubbleShell()
+            positionActiveTopOverlays()
+            applyMapViewportPadding()
+        }
         updateNavigationStatus()
     }
 
