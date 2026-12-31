@@ -8,6 +8,15 @@ data class NavigationRouteSummary(
 )
 
 object NavigationSessionState {
+    fun routeCallOrder(): List<String> = listOf(
+        "session route set",
+        "library route call",
+        "startNavigation",
+    )
+
+    fun canLogRouteLineAdded(libraryRouteCallCompleted: Boolean, featureCount: Int): Boolean =
+        libraryRouteCallCompleted && featureCount > 0
+
     fun summary(route: DirectionsRoute): NavigationRouteSummary = NavigationRouteSummary(
         stepCount = route.legs.sumOf { it.steps.size },
         pointCount = encodedPolylinePointCount(route.geometry),

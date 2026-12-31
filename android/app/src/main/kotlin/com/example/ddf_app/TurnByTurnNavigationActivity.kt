@@ -32,6 +32,8 @@ import org.maplibre.navigation.core.routeprogress.ProgressChangeListener
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.expressions.Expression
 import com.example.ddf_app.navigation.NavigationCameraMath
 import com.example.ddf_app.navigation.NavigationCardFormatter
 import com.example.ddf_app.navigation.NavigationPhase
@@ -481,9 +483,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     styleLoaded = true
                     styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     Log.d(TAG, "style set (day/night): $styleUrl")
-                    if (NavigationSessionState.shouldReapplyRouteAfterStyleLoad(styleLoaded, pendingRoute != null)) pendingRoute?.let {
-                        addRouteLine(view, it)
-                        logNavigationLayers(view, "style loaded")
+                    if (navigationStarted && NavigationSessionState.shouldReapplyRouteAfterStyleLoad(styleLoaded, pendingRoute != null)) {
+                        pendingRoute?.let { drawRouteAfterSession(view, it, "style reload") }
+                    } else {
+                        logNavigationLayers(view, "style loaded before session")
                     }
                     updateNavigationStatus()
                 } catch (error: Exception) {
@@ -529,6 +532,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .progressChangeListener(progressChangeListener)
                 .locationEngine(GoogleLocationEngine(this, Looper.getMainLooper()))
                 .build()
+            val optionSummary = NavigationSessionState.summary(route)
+            Log.d(TAG, "session route set (options): steps=${optionSummary.stepCount} pointCount=${optionSummary.pointCount}")
+            drawRouteFromOptions(view, route)
             Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
             view.startNavigation(options)
@@ -538,11 +544,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             if (sessionRoute != null) {
                 val summary = NavigationSessionState.summary(sessionRoute)
                 Log.d(TAG, "session route set: steps=${summary.stepCount} pointCount=${summary.pointCount}")
+                logNavigationLayers(view, "session route set")
+                confirmRouteDrawn(view, "session route set")
             } else {
                 Log.e(TAG, "session route set: missing")
             }
-            addRouteLine(view, route)
-            logNavigationLayers(view, "session route set")
         } catch (error: Exception) {
             removeProgressListenerIfNeeded("start failure")
             Log.e(TAG, "navigation start exception: ${error.message}", error)
@@ -606,7 +612,26 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
     }
 
-    private fun addRouteLine(
+    private fun drawRouteAfterSession(
+        view: NavigationView,
+        route: org.maplibre.navigation.core.models.DirectionsRoute,
+        reason: String,
+    ) {
+        if (route.geometry.isBlank()) {
+            Log.e(TAG, "route line missing")
+            return
+        }
+        val sessionRoute = view.retrieveMapLibreNavigation()?.route
+        if (sessionRoute == null) {
+            Log.e(TAG, "library route call skipped: session route missing")
+            return
+        }
+        Log.d(TAG, "library route call: reason=$reason pointCount=${NavigationSessionState.encodedPolylinePointCount(sessionRoute.geometry)}")
+        view.drawRoute(route)
+        confirmRouteDrawn(view, reason)
+    }
+
+    private fun drawRouteFromOptions(
         view: NavigationView,
         route: org.maplibre.navigation.core.models.DirectionsRoute,
     ) {
@@ -614,13 +639,36 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             Log.e(TAG, "route line missing")
             return
         }
+        Log.d(TAG, "library route call: reason=options before startNavigation pointCount=${NavigationSessionState.encodedPolylinePointCount(route.geometry)}")
         view.drawRoute(route)
-        Log.d(TAG, "route line added: pointCount=${NavigationSessionState.encodedPolylinePointCount(route.geometry)}")
+        mainHandler.postDelayed({
+            logNavigationLayers(view, "library route call: options before startNavigation")
+        }, 100L)
     }
 
-    private fun logNavigationLayers(view: NavigationView, stage: String) {
-        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap() ?: return
-        val style = map.style ?: return
+    private fun confirmRouteDrawn(view: NavigationView, stage: String) {
+        mainHandler.postDelayed({
+            val state = logNavigationLayers(view, "$stage route confirmation")
+            if (state.featureCount > 0 && state.visible) {
+                Log.d(TAG, "route line added: pointCount=${state.pointCount} featureCount=${state.featureCount}")
+            } else if (state.featureCount == 0) {
+                Log.e(TAG, "route line missing after library route call: featureCount=0")
+            } else {
+                Log.e(TAG, "route layer hidden after library route call: visible=${state.visible}")
+            }
+        }, 100L)
+    }
+
+    private data class RouteLayerState(
+        val visible: Boolean,
+        val featureCount: Int,
+        val pointCount: Int,
+    )
+
+    private fun logNavigationLayers(view: NavigationView, stage: String): RouteLayerState {
+        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap()
+            ?: return RouteLayerState(false, 0, 0)
+        val style = map.style ?: return RouteLayerState(false, 0, 0)
         val layerIds = style.layers.map { it.id }
         val relevant = layerIds.filter { id ->
             id.contains("route", ignoreCase = true) ||
@@ -630,16 +678,23 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
         val routeLayer = style.getLayer(ROUTE_LAYER_ID)
         val routeLine = routeLayer as? LineLayer
-        val visible = routeLine?.visibility?.value == "visible"
+        val visibilityValue = routeLine?.visibility?.value
+        val visible = visibilityValue == "visible"
         val opacity = routeLine?.lineOpacity?.value
         val width = routeLine?.lineWidth?.value
         val routeIndex = style.layers.indexOfFirst { it.id == ROUTE_LAYER_ID }
+        val featureCount = runCatching {
+            style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+                ?.querySourceFeatures(Expression.literal(true))?.size ?: 0
+        }.getOrDefault(0)
+        val pointCount = pendingRoute?.let { NavigationSessionState.encodedPolylinePointCount(it.geometry) } ?: 0
         Log.d(TAG, "navigation layers after $stage: relevant=$relevant allCount=${layerIds.size}")
-        Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible opacity=$opacity width=$width zOrder=$routeIndex")
+        Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible visibilityValue=$visibilityValue opacity=$opacity width=$width zOrder=$routeIndex featureCount=$featureCount")
         Log.d(TAG, "navigation camera pitch=${map.cameraPosition.tilt}")
-        if (routeLine != null && visible && (opacity ?: 0f) > 0f && (width ?: 0f) > 0f) {
+        if (routeLine != null && visible && featureCount > 0) {
             Log.d(TAG, "route drawn in navigation view")
         }
+        return RouteLayerState(visible, featureCount, pointCount)
     }
 
     private fun routeKeyForRoute(stopId: String, route: org.maplibre.navigation.core.models.DirectionsRoute): String {
