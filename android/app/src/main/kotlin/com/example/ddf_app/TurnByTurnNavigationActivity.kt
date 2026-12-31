@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.view.ViewCompat
@@ -26,8 +27,12 @@ import org.maplibre.navigation.android.navigation.ui.v5.OnNavigationReadyCallbac
 import org.maplibre.navigation.android.navigation.ui.v5.listeners.NavigationListener
 import org.maplibre.android.MapLibre
 import org.maplibre.navigation.core.navigation.MapLibreNavigationOptions
+import org.maplibre.navigation.core.routeprogress.ProgressChangeListener
 import org.maplibre.android.camera.CameraPosition
 import com.example.ddf_app.navigation.NavigationCameraMath
+import com.example.ddf_app.navigation.NavigationCardFormatter
+import com.example.ddf_app.navigation.NavigationPhase
+import com.example.ddf_app.navigation.NavigationPhaseMachine
 import org.maplibre.navigation.location.gms.GoogleLocationEngine
 import com.example.ddf_app.navigation.ValhallaRouteClient
 import com.example.ddf_app.navigation.ValhallaRouteErrorCode
@@ -83,8 +88,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var failureCode: ValhallaRouteErrorCode? = null
     private var failureMessage: String? = null
     private var navigationRoot: FrameLayout? = null
-    private var startButton: Button? = null
     private var statusText: TextView? = null
+    private var routeCard: TextView? = null
+    private var preparingProgress: ProgressBar? = null
+    private var controlPanel: LinearLayout? = null
+    private var preparationTitle: TextView? = null
     private var stopId = ""
     private var originLat = Double.NaN
     private var originLon = Double.NaN
@@ -93,6 +101,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var destLon = Double.NaN
     private var bottomSystemInset = 0
     private var destroyed = false
+    private var routeLoading = false
+    private var navigationStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.d(TAG, "onCreate: initializing MapLibre")
@@ -154,30 +164,28 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             bottomSystemInset = bars.bottom
             root.setPadding(root.paddingLeft, bars.top, root.paddingRight, root.paddingBottom)
-            startButton?.parent?.let { parent ->
-                (parent as? View)?.setPadding(parent.paddingLeft, parent.paddingTop, parent.paddingRight, bars.bottom)
-            }
+            controlPanel?.setPadding(controlPanel?.paddingLeft ?: 0, controlPanel?.paddingTop ?: 0,
+                controlPanel?.paddingRight ?: 0, bars.bottom + (controlPanel?.paddingBottom ?: 0))
             Log.d(TAG, "applied system bar insets: top=${bars.top}, bottom=${bars.bottom}")
             insets
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
-        Log.d(TAG, "calling NavigationView.initialize")
-        val viewHeightDp = resources.displayMetrics.heightPixels.toDouble() /
-            resources.displayMetrics.density.toDouble()
-        val lookahead = NavigationCameraMath.lookaheadMeters(originSpeedMps)
-        val zoom = NavigationCameraMath.zoom(originLat, viewHeightDp, lookahead)
-        Log.d(TAG, "camera speed=${originSpeedMps}m/s lookahead=${lookahead}m zoom=${zoom} viewHeightDp=${viewHeightDp}")
-        val initialCamera = CameraPosition.Builder()
-            .target(org.maplibre.android.geometry.LatLng(originLat, originLon))
-            .zoom(zoom)
-            .build()
-        view.initialize(this, initialCamera)
+        showPreparationNavigationView()
         scheduleStartupTimeout()
-        if (pendingRoute == null) {
-            fetchRouteAndStart()
-        } else {
-            showStartNavigationButton()
+        root.post {
+            Log.d(TAG, "calling NavigationView.initialize")
+            val viewHeightDp = (view.height.takeIf { it > 0 } ?: root.height).toDouble() /
+                resources.displayMetrics.density.toDouble()
+            val lookahead = NavigationCameraMath.lookaheadMeters(originSpeedMps)
+            val zoom = NavigationCameraMath.zoom(originLat, viewHeightDp, lookahead)
+            Log.d(TAG, "camera speed=${originSpeedMps}m/s lookahead=${lookahead}m zoom=${zoom} viewHeightDp=${viewHeightDp}")
+            val initialCamera = CameraPosition.Builder()
+                .target(org.maplibre.android.geometry.LatLng(originLat, originLon))
+                .zoom(zoom)
+                .build()
+            view.initialize(this, initialCamera)
+            if (pendingRoute == null) fetchRouteAndStart() else updateNavigationStatus()
         }
     }
 
@@ -207,6 +215,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     private fun fetchRouteAndStart() {
+        routeLoading = true
+        updateNavigationStatus()
         Log.d(TAG, "validating navigation coordinates")
         if (listOf(originLat, originLon, destLat, destLon).any { it.isNaN() }) {
             Log.e(TAG, "navigation coordinates are missing")
@@ -221,18 +231,21 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     ValhallaRouteRequest(originLat, originLon, destLat, destLon),
                 )
                 mainHandler.post {
+                    routeLoading = false
                     pendingRoute = parsed.route
                     if (readinessCallbackReceived) {
                         startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     }
                     Log.d(TAG, "route parsed; waiting for map style")
-                    showStartNavigationButton()
+                    updateNavigationStatus()
                     loadStyleIfReady()
                 }
             } catch (error: ValhallaRouteException) {
+                routeLoading = false
                 Log.e(TAG, "Valhalla route failed: ${error.message}", error)
                 finishWithError(error.code, error.message)
             } catch (error: Exception) {
+                routeLoading = false
                 Log.e(TAG, "unexpected route failure: ${error.message}", error)
                 finishWithError(ValhallaRouteErrorCode.NETWORK, error.message ?: "Route request failed")
             }
@@ -245,52 +258,77 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         if (pendingRoute != null) {
             startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
         }
-        showStartNavigationButton()
+        updateNavigationStatus()
         loadStyleIfReady()
     }
 
-    private fun showStartNavigationButton() {
+    private fun showPreparationNavigationView() {
         val root = navigationRoot ?: return
-        if (startButton != null) return
-        val status = TextView(this).apply {
-            text = "Route ready"
+        if (controlPanel != null) return
+        statusText = TextView(this).apply {
+            text = "Preparing route"
             textSize = 16f
             setTextColor(Color.DKGRAY)
-            setBackgroundColor(Color.WHITE)
             setPadding(20, 14, 20, 14)
         }
-        statusText = status
-        val button = Button(this).apply {
-            text = "Start navigation"
-            isEnabled = pendingRoute != null && readinessCallbackReceived && styleLoaded
-            setOnClickListener {
-                Log.d(TAG, "Start navigation button tapped")
-                if (!readinessCallbackReceived || !styleLoaded) {
-                    Log.d(TAG, "navigation start waiting for route/style readiness")
-                    status.text = "Loading map…"
-                    return@setOnClickListener
-                }
-                startNavigationIfReady()
-            }
+        preparationTitle = TextView(this).apply {
+            text = "Preparing navigation…"
+            textSize = 24f
+            setTextColor(Color.BLACK)
+            setPadding(20, 14, 20, 14)
         }
-        startButton = button
+        preparingProgress = ProgressBar(this)
+        routeCard = TextView(this).apply {
+            setTextColor(Color.DKGRAY)
+            setPadding(20, 14, 20, 14)
+        }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             setBackgroundColor(Color.WHITE)
-            setPadding(paddingLeft, paddingTop, paddingRight, bottomSystemInset)
-            addView(status)
-            addView(button)
+            setPadding(32, 32, 32, bottomSystemInset + 32)
+            addView(preparationTitle)
+            addView(statusText)
+            addView(preparingProgress)
+            addView(routeCard)
+            addView(Button(context).apply {
+                tag = "cancel"
+                text = "Cancel"
+                setOnClickListener {
+                    Log.d(TAG, "navigation preparation cancelled")
+                    routeClient.cancel()
+                    routeFuture?.cancel(true)
+                    finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
+                }
+            })
         }
-        val params = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
-        params.setMargins(16, 0, 16, 24)
-        root.addView(panel, params)
-        updateStartControlState()
+        controlPanel = panel
+        root.addView(panel, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        updateNavigationStatus()
     }
 
-    private fun updateStartControlState() {
-        val ready = pendingRoute != null && readinessCallbackReceived && styleLoaded
-        startButton?.isEnabled = ready
-        statusText?.text = if (ready) "Route ready" else "Loading map…"
+    private fun updateNavigationStatus() {
+        val phase = NavigationPhaseMachine.phase(
+            routeParsed = pendingRoute != null,
+            readinessReceived = readinessCallbackReceived,
+            styleLoaded = styleLoaded,
+            navigationStarted = navigationStarted,
+            failed = failureCode != null,
+        )
+        val status = when (phase) {
+            NavigationPhase.FAILED -> failureMessage ?: "Navigation failed"
+            NavigationPhase.PREPARING -> if (pendingRoute == null || routeLoading) "Preparing route" else "Loading map"
+            NavigationPhase.READY -> "Ready"
+            NavigationPhase.NAVIGATING -> "Navigating"
+        }
+        statusText?.text = status
+        routeCard?.text = pendingRoute?.let {
+            "Total route: ${NavigationCardFormatter.distanceKm(it.distance)}\n" +
+                "Duration: ${NavigationCardFormatter.durationMinutes(it.duration)}"
+        } ?: "Route details will appear here"
+        if (pendingRoute != null && readinessCallbackReceived && styleLoaded) {
+            maybeStartNavigation()
+        }
     }
 
     private fun loadStyleIfReady() {
@@ -311,15 +349,16 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
     }
 
-    private fun startNavigationIfReady() {
+    private fun maybeStartNavigation() {
+        if (navigationStarted) return
         val view = navigationView ?: return
         val route = pendingRoute ?: return
         if (!readinessCallbackReceived || !styleLoaded) {
-            statusText?.text = "Loading map…"
+            updateNavigationStatus()
             return
         }
-        startButton?.isEnabled = false
-        statusText?.text = "Loading map…"
+        navigationStarted = true
+        statusText?.text = "Ready"
         Log.d(TAG, "navigation start requested")
         startNavigation(view, route)
     }
@@ -380,7 +419,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     styleLoaded = true
                     styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     Log.d(TAG, "style set (day/night): $styleUrl")
-                    updateStartControlState()
+                    updateNavigationStatus()
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
                     finishWithError(ValhallaRouteErrorCode.NETWORK, error.message ?: "Map style failed")
@@ -414,15 +453,47 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .darkThemeResId(R.style.WkmcNavigationViewDark)
                 .navigationOptions(MapLibreNavigationOptions())
                 .navigationListener(this)
+                .progressChangeListener(ProgressChangeListener { location, progress ->
+                    mainHandler.post {
+                        updateProgressCard(
+                            location.speedMetersPerSeconds?.toDouble() ?: originSpeedMps,
+                            progress.distanceRemaining,
+                            progress.durationRemaining,
+                        )
+                    }
+                })
                 .locationEngine(GoogleLocationEngine(this, Looper.getMainLooper()))
                 .build()
             Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
             view.startNavigation(options)
             Log.d(TAG, "navigation started")
+            updateProgressCard(route.distance, route.duration, originSpeedMps)
         } catch (error: Exception) {
             Log.e(TAG, "navigation start exception: ${error.message}", error)
             finishWithError(ValhallaRouteErrorCode.NOT_READY, error.message ?: "Navigation start failed")
+        }
+    }
+
+    private fun updateProgressCard(speedMps: Double, distanceMeters: Double, durationSeconds: Double) {
+        statusText?.text = "Navigating"
+        routeCard?.text = "${NavigationCardFormatter.distanceKm(distanceMeters)} remaining\n" +
+            "ETA ${NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds)}  • " +
+            "${NavigationCardFormatter.durationMinutes(durationSeconds)}  • " +
+            NavigationCardFormatter.speedKmh(speedMps)
+        controlPanel?.let { panel ->
+            panel.gravity = Gravity.BOTTOM
+            panel.setPadding(24, 16, 24, bottomSystemInset + 16)
+            preparingProgress?.visibility = View.GONE
+            panel.findViewWithTag<Button>("cancel")?.visibility = View.GONE
+            val params = panel.layoutParams as? FrameLayout.LayoutParams
+            params?.apply {
+                width = -1
+                height = -2
+                gravity = Gravity.BOTTOM
+                setMargins(16, 0, 16, 24)
+                panel.layoutParams = this
+            }
         }
     }
 
@@ -483,6 +554,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         failureCode = null
         failureMessage = null
         finished = false
+        navigationStarted = false
         styleLoaded = false
         styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
         scheduleStartupTimeout()
@@ -490,8 +562,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             setContentView(it)
             ViewCompat.requestApplyInsets(it)
         }
-        showStartNavigationButton()
-        updateStartControlState()
+        updateNavigationStatus()
         if (pendingRoute == null) {
             fetchRouteAndStart()
         } else {

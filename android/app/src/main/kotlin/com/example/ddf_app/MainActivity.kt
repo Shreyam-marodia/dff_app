@@ -5,6 +5,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import android.os.Handler
+import android.os.Looper
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.offline.OfflineManager
@@ -20,21 +22,29 @@ class MainActivity : FlutterActivity() {
     private val navigationRequestCode = 721
     private var navigationResult: MethodChannel.Result? = null
     private var offlineRegion: OfflineRegion? = null
+    private val offlineHandler = Handler(Looper.getMainLooper())
+    private var offlineLastProgressAt = 0L
+    private var offlineLastLoggedAt = 0L
+    private var offlineLastCompletedResources = -1L
+    private var offlineStallRetries = 0
+    private var offlineStallCheck: Runnable? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, navigationChannel)
             .setMethodCallHandler { call, result ->
                 if (call.method == "clearOfflineRoute") {
+                    val reason = (call.arguments as? Map<*, *>)?.get("reason") as? String
+                        ?: "unspecified"
                     offlineRegion?.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
                         override fun onDelete() {
-                            Log.d("WKMC_NAV", "offline region deleted")
+                            Log.d("WKMC_NAV", "offline region deleted: reason=$reason")
                             offlineRegion = null
                             result.success(null)
                         }
 
                         override fun onError(error: String) {
-                            Log.e("WKMC_NAV", "offline region delete failed: $error")
+                            Log.e("WKMC_NAV", "offline region delete failed: reason=$reason error=$error")
                             offlineRegion = null
                             result.success(null)
                         }
@@ -63,7 +73,8 @@ class MainActivity : FlutterActivity() {
                         result.success(mapOf("status" to "skipped", "tiles" to tileEstimate))
                         return@setMethodCallHandler
                     }
-                    deleteOfflineRegion {
+                    deleteOfflineRegion(reason = "route changed") {
+                        offlineStallRetries = 0
                         val definition = OfflineTilePyramidRegionDefinition(styleUrl, bounds, 14.0, 18.0, 1f)
                         OfflineManager.getInstance(this).createOfflineRegion(
                             definition,
@@ -71,17 +82,54 @@ class MainActivity : FlutterActivity() {
                             object : OfflineManager.CreateOfflineRegionCallback {
                                 override fun onCreate(region: OfflineRegion) {
                                     offlineRegion = region
+                                    offlineLastProgressAt = System.currentTimeMillis()
+                                    offlineLastLoggedAt = 0L
+                                    offlineLastCompletedResources = -1L
+                                    offlineStallCheck?.let(offlineHandler::removeCallbacks)
+                                    val stallCheck = object : Runnable {
+                                        override fun run() {
+                                            if (offlineRegion !== region) return
+                                            val now = System.currentTimeMillis()
+                                            if (now - offlineLastProgressAt >= 20_000L) {
+                                                if (offlineStallRetries == 0) {
+                                                    offlineStallRetries = 1
+                                                    Log.e("WKMC_NAV", "offline region stalled")
+                                                    offlineLastProgressAt = now
+                                                    region.setDownloadState(OfflineRegion.STATE_ACTIVE)
+                                                } else {
+                                                    Log.e("WKMC_NAV", "offline region failed: stalled after retry")
+                                                    return
+                                                }
+                                            }
+                                            offlineHandler.postDelayed(this, 1_000L)
+                                        }
+                                    }
+                                    offlineStallCheck = stallCheck
+                                    offlineHandler.postDelayed(stallCheck, 1_000L)
                                     region.setObserver(object : OfflineRegion.OfflineRegionObserver {
                                         override fun onStatusChanged(status: OfflineRegionStatus) {
-                                            Log.d("WKMC_NAV", "offline region progress: ${status.completedTileCount}/${status.requiredResourceCount}")
-                                            if (status.isComplete) Log.d("WKMC_NAV", "offline region completed")
+                                            val now = System.currentTimeMillis()
+                                            if (status.completedResourceCount != offlineLastCompletedResources) {
+                                                offlineLastCompletedResources = status.completedResourceCount
+                                                offlineLastProgressAt = now
+                                            }
+                                            if (now - offlineLastLoggedAt >= 1_000L || status.isComplete) {
+                                                offlineLastLoggedAt = now
+                                                Log.d("WKMC_NAV", "offline region progress: ${status.completedResourceCount}/${status.requiredResourceCount}")
+                                            }
+                                            if (status.isComplete) {
+                                                offlineStallCheck?.let(offlineHandler::removeCallbacks)
+                                                Log.d("WKMC_NAV", "offline region completed")
+                                            }
                                         }
 
                                         override fun onError(error: org.maplibre.android.offline.OfflineRegionError) {
+                                            offlineStallCheck?.let(offlineHandler::removeCallbacks)
                                             Log.e("WKMC_NAV", "offline region failed: ${error.message}")
                                         }
 
                                         override fun mapboxTileCountLimitExceeded(limit: Long) {
+                                            offlineStallCheck?.let(offlineHandler::removeCallbacks)
                                             Log.e("WKMC_NAV", "offline region failed: tile limit $limit")
                                         }
                                     })
@@ -90,6 +138,7 @@ class MainActivity : FlutterActivity() {
                                 }
 
                                 override fun onError(error: String) {
+                                    offlineStallCheck?.let(offlineHandler::removeCallbacks)
                                     Log.e("WKMC_NAV", "offline region failed: $error")
                                     result.success(mapOf("status" to "failed", "message" to error))
                                 }
@@ -155,19 +204,20 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun deleteOfflineRegion(after: () -> Unit) {
+    private fun deleteOfflineRegion(reason: String, after: () -> Unit) {
         val current = offlineRegion ?: run {
             after()
             return
         }
         current.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
             override fun onDelete() {
+                Log.d("WKMC_NAV", "offline region deleted: reason=$reason")
                 offlineRegion = null
                 after()
             }
 
             override fun onError(error: String) {
-                Log.e("WKMC_NAV", "offline region delete failed: $error")
+                Log.e("WKMC_NAV", "offline region delete failed: reason=$reason error=$error")
                 offlineRegion = null
                 after()
             }

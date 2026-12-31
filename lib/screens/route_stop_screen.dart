@@ -30,6 +30,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
   RouteResult? _routeResult;
   bool _mapMode = true;
   bool _loadingRoute = false;
+  String? _offlineRouteKey;
   Timer? _gpsTimer;
 
   @override
@@ -56,7 +57,8 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
           : pending.first;
     }
     if (_selected?.status == StopStatus.done) {
-      _nativeNavigationService.clearOfflineRoute();
+      _nativeNavigationService.clearOfflineRoute(reason: 'stop completed');
+      _offlineRouteKey = null;
     }
     setState(() {});
     _loadRoute();
@@ -72,7 +74,10 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
     final gps = widget.controller.gpsPosition.value;
     if (stop == null || gps == null || _loadingRoute) return;
     setState(() => _loadingRoute = true);
-    await _nativeNavigationService.clearOfflineRoute();
+    final routeKey = '${stop.stopId}:${gps.lat.toStringAsFixed(6)},${gps.lon.toStringAsFixed(6)}';
+    if (_offlineRouteKey != null && _offlineRouteKey != routeKey) {
+      await _nativeNavigationService.clearOfflineRoute(reason: 'route changed');
+    }
     final routeResult = await _routeService.routeWithMetadata(
       from: LatLng(gps.lat, gps.lon),
       to: LatLng(stop.lat, stop.lon),
@@ -83,6 +88,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
       _route = routeResult.points;
       _loadingRoute = false;
     });
+    _offlineRouteKey = routeKey;
     final bounds = routeResult.bounds.paddedByMeters(1000);
     _mapController.fitCamera(
       CameraFit.bounds(
@@ -109,7 +115,6 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
     widget.controller.gpsPosition.removeListener(_gpsChanged);
     _gpsTimer?.cancel();
     _routeService.dispose();
-    _nativeNavigationService.clearOfflineRoute();
     super.dispose();
   }
 

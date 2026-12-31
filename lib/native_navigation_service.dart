@@ -114,7 +114,7 @@ extension GoogleMapsNavigation on NativeNavigationService {
     });
   }
 
-  Future<void> clearOfflineRoute() async {
-    await _channel.invokeMethod<Object?>('clearOfflineRoute');
+  Future<void> clearOfflineRoute({String reason = 'unspecified'}) async {
+    await _channel.invokeMethod<Object?>('clearOfflineRoute', {'reason': reason});
   }
 }
