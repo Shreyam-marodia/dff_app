@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.ProgressBar
+import android.speech.tts.TextToSpeech
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.view.ViewCompat
@@ -26,6 +27,8 @@ import org.maplibre.navigation.android.navigation.ui.v5.NavigationView
 import org.maplibre.navigation.android.navigation.ui.v5.NavigationViewOptions
 import org.maplibre.navigation.android.navigation.ui.v5.OnNavigationReadyCallback
 import org.maplibre.navigation.android.navigation.ui.v5.listeners.NavigationListener
+import org.maplibre.navigation.android.navigation.ui.v5.voice.SpeechAnnouncement
+import org.maplibre.navigation.android.navigation.ui.v5.voice.SpeechPlayer
 import org.maplibre.android.MapLibre
 import org.maplibre.navigation.core.navigation.MapLibreNavigationOptions
 import org.maplibre.navigation.core.routeprogress.ProgressChangeListener
@@ -121,26 +124,59 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var routeLoading = false
     private var navigationStarted = false
     private var navigationStartRequested = false
+    private var previewSessionStarted = false
+    private var driverStartedNavigation = false
     private var routeKey = ""
     private var progressListenerAdded = false
     private var progressListenerAddCount = 0
     private var progressListenerRemoveCount = 0
     private var firstLocationDiagnosticLogged = false
+    private var sessionLocationUpdateCount = 0
+    private var speechPlayer: SpeechPlayer? = null
     private var routeRequestCancelledByUser = false
     private val progressChangeListener = ProgressChangeListener { location, progress ->
+        sessionLocationUpdateCount++
         mainHandler.post {
-            navigationStarted = true
+            previewSessionStarted = true
             navigationStartRequested = false
             if (!firstLocationDiagnosticLogged) {
                 firstLocationDiagnosticLogged = true
                 Log.d(TAG, "route source feature count checkpoint: first location update")
                 navigationView?.let { logNavigationLayers(it, "first location update") }
             }
-            updateProgressCard(
-                location.speedMetersPerSeconds?.toDouble() ?: Double.NaN,
-                progress.distanceRemaining,
-                progress.durationRemaining,
-            )
+            if (driverStartedNavigation) {
+                updateProgressCard(
+                    location.speedMetersPerSeconds?.toDouble() ?: Double.NaN,
+                    progress.distanceRemaining,
+                    progress.durationRemaining,
+                )
+            } else {
+                updateNavigationStatus()
+            }
+        }
+    }
+
+    private class MutableSpeechPlayer(context: android.content.Context) : SpeechPlayer {
+        private var muted = true
+        private val tts = TextToSpeech(context) { }
+
+        override fun play(announcement: SpeechAnnouncement) {
+            if (!muted) {
+                tts.speak(announcement.announcement(), TextToSpeech.QUEUE_FLUSH, null, "wkmc-navigation")
+            }
+        }
+
+        override fun isMuted(): Boolean = muted
+
+        override fun setMuted(muted: Boolean) {
+            this.muted = muted
+            if (muted) tts.stop()
+        }
+
+        override fun onOffRoute() = Unit
+
+        override fun onDestroy() {
+            tts.shutdown()
         }
     }
 
@@ -183,11 +219,13 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             finishWithError(ValhallaRouteErrorCode.PERMISSION, "Location permission is required for navigation")
             return
         }
-        Log.d(TAG, "creating NavigationView")
+        val restoringActivity = savedInstanceState != null
+        Log.d(TAG, "creating NavigationView: restoredActivity=$restoringActivity existingView=${navigationView != null}")
         val root = FrameLayout(this)
         navigationRoot = root
-        val view = layoutInflater.inflate(R.layout.wkmc_navigation_view, root, false) as NavigationView
-        navigationView = view
+        val view = navigationView ?: (layoutInflater.inflate(R.layout.wkmc_navigation_view, root, false) as NavigationView).also {
+            navigationView = it
+        }
         view.onCreate(savedInstanceState)
         navigationViewCreated = true
         Log.d(TAG, "calling NavigationView.onCreate")
@@ -346,12 +384,28 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             addView(routeCard)
             addView(bubbleRow)
             addView(Button(context).apply {
+                tag = "start_navigation"
+                text = "Start"
+                isEnabled = false
+                setOnClickListener {
+                    Log.d(TAG, "Start tapped: revealing prepared navigation view")
+                    driverStartedNavigation = true
+                    speechPlayer?.setMuted(false)
+                    navigationStarted = true
+                    showNavigationBubbleShell()
+                    updateNavigationStatus()
+                    Log.d(TAG, "Start calls: speechPlayer.setMuted(false), showNavigationBubbleShell(), updateNavigationStatus()")
+                }
+            })
+            addView(Button(context).apply {
                 tag = "cancel"
                 text = "Cancel"
                 setOnClickListener {
                     Log.d(TAG, "preparation cancel source: Cancel button tap")
                     Log.d(TAG, "navigation preparation cancelled")
                     routeRequestCancelledByUser = true
+                    navigationView?.stopNavigation()
+                    speechPlayer?.onDestroy()
                     routeClient.cancel()
                     routeFuture?.cancel(true)
                     finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
@@ -378,27 +432,48 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     private fun updateNavigationStatus() {
-        val phase = NavigationPhaseMachine.phase(
-            routeParsed = pendingRoute != null,
-            readinessReceived = readinessCallbackReceived,
-            styleLoaded = styleLoaded,
-            navigationStarted = navigationStarted,
-            failed = failureCode != null,
-        )
-        val status = when (phase) {
-            NavigationPhase.FAILED -> failureMessage ?: "Navigation failed"
-            NavigationPhase.PREPARING -> if (pendingRoute == null || routeLoading) "Preparing route" else "Loading map"
-            NavigationPhase.READY -> "Ready"
-            NavigationPhase.NAVIGATING -> "Navigating"
+        val view = navigationView
+        val drawnFeatureCount = if (previewSessionStarted && view != null) {
+            runCatching { routeSourceFeatureCount(view) }.getOrDefault(0)
+        } else {
+            0
         }
-        statusText?.text = status
+        val status = when {
+            failureCode != null -> failureMessage ?: "Navigation failed"
+            pendingRoute == null || routeLoading -> "Preparing route"
+            !styleLoaded -> "Loading map"
+            !previewSessionStarted -> "Preparing navigation…"
+            drawnFeatureCount == 0 -> "Preparing navigation…"
+            !driverStartedNavigation -> "Ready"
+            else -> "Navigating"
+        }
+        val stage = when {
+            failureCode != null -> "error"
+            pendingRoute == null || routeLoading -> "route not yet parsed"
+            !styleLoaded -> "style not yet loaded"
+            !previewSessionStarted -> "session not yet started"
+            drawnFeatureCount == 0 -> "route not yet drawn"
+            else -> "ready"
+        }
+        statusText?.text = if (status == "Ready" || status == "Navigating") status else "$status · $stage"
         routeCard?.text = pendingRoute?.let {
             "Total route: ${NavigationCardFormatter.distanceKm(it.distance)}\n" +
                 "Duration: ${NavigationCardFormatter.durationMinutes(it.duration)}"
         } ?: "Route details will appear here"
-        if (pendingRoute != null && readinessCallbackReceived && styleLoaded) {
+        controlPanel?.findViewWithTag<Button>("start_navigation")?.apply {
+            isEnabled = drawnFeatureCount > 0 && !driverStartedNavigation
+            visibility = if (drawnFeatureCount > 0 && !driverStartedNavigation) View.VISIBLE else View.GONE
+        }
+        if (pendingRoute != null && readinessCallbackReceived && styleLoaded && !previewSessionStarted) {
             maybeStartNavigation()
         }
+    }
+
+    private fun routeSourceFeatureCount(view: NavigationView): Int {
+        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap() ?: return 0
+        val style = map.style ?: return 0
+        return style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+            ?.querySourceFeatures(Expression.literal(true))?.size ?: 0
     }
 
     private fun loadStyleIfReady() {
@@ -420,7 +495,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     private fun maybeStartNavigation() {
-        if (navigationStarted || navigationStartRequested) return
+        if (previewSessionStarted || navigationStartRequested) return
         val view = navigationView ?: return
         val route = pendingRoute ?: return
         if (!readinessCallbackReceived || !styleLoaded) {
@@ -428,8 +503,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             return
         }
         navigationStartRequested = true
-        statusText?.text = "Ready"
-        Log.d(TAG, "navigation start requested")
+        Log.d(TAG, "preview session start requested")
+        logNavigationLayers(view, "before preview session")
         startNavigation(view, route)
     }
 
@@ -489,11 +564,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     styleLoaded = true
                     styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     Log.d(TAG, "style set (day/night): $styleUrl")
-                    if (navigationStarted && NavigationSessionState.shouldReapplyRouteAfterStyleLoad(styleLoaded, pendingRoute != null)) {
-                        pendingRoute?.let { drawRouteAfterSession(view, it, "style reload") }
-                    } else {
-                        logNavigationLayers(view, "style loaded before session")
-                    }
+                    Log.d(TAG, "style reload route handling: SDK NavigationMapRoute redraw is in effect")
+                    Log.d(TAG, "style loaded; awaiting prepared preview session")
                     updateNavigationStatus()
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
@@ -536,15 +608,16 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .navigationOptions(MapLibreNavigationOptions())
                 .navigationListener(this)
                 .progressChangeListener(progressChangeListener)
+                .speechPlayer((speechPlayer ?: MutableSpeechPlayer(this).also { speechPlayer = it }).apply { setMuted(true) })
                 .locationEngine(GoogleLocationEngine(this, Looper.getMainLooper()))
                 .build()
             val optionSummary = NavigationSessionState.summary(route)
             Log.d(TAG, "session route set (options): steps=${optionSummary.stepCount} pointCount=${optionSummary.pointCount}")
             logRouteShape("decoded/options", route)
-            drawRouteFromOptions(view, route)
             Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
             view.startNavigation(options)
+            previewSessionStarted = true
             Log.d(TAG, "navigation started")
             val session = view.retrieveMapLibreNavigation()
             val sessionRoute = session?.route
@@ -552,8 +625,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 val summary = NavigationSessionState.summary(sessionRoute)
                 Log.d(TAG, "session route set: steps=${summary.stepCount} pointCount=${summary.pointCount}")
                 logRouteShape("library session", sessionRoute)
-                logNavigationLayers(view, "session route set")
-                confirmRouteDrawn(view, "session route set")
+                drawRouteAfterSession(view, sessionRoute, "after route call")
             } else {
                 Log.e(TAG, "session route set: missing")
             }
@@ -639,30 +711,31 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         confirmRouteDrawn(view, reason)
     }
 
-    private fun drawRouteFromOptions(
-        view: NavigationView,
-        route: org.maplibre.navigation.core.models.DirectionsRoute,
-    ) {
-        if (route.geometry.isBlank()) {
-            Log.e(TAG, "route line missing")
-            return
-        }
-        Log.d(TAG, "library route call: reason=options before startNavigation pointCount=${NavigationSessionState.encodedPolylinePointCount(route.geometry)}")
-        view.drawRoute(route)
-        mainHandler.postDelayed({
-            logNavigationLayers(view, "library route call: options before startNavigation")
-        }, 100L)
-    }
-
     private fun confirmRouteDrawn(view: NavigationView, stage: String) {
         mainHandler.postDelayed({
             val state = logNavigationLayers(view, "$stage route confirmation")
             if (state.featureCount > 0 && state.visible) {
                 Log.d(TAG, "route line added: pointCount=${state.pointCount} featureCount=${state.featureCount}")
-            } else if (state.featureCount == 0) {
-                Log.e(TAG, "route line missing after library route call: featureCount=0")
             } else {
-                Log.e(TAG, "route layer hidden after library route call: visible=${state.visible}")
+                Log.d(TAG, "route not yet drawn after library route call: featureCount=${state.featureCount} visible=${state.visible}")
+                awaitRouteDrawn(view, 1)
+            }
+            updateNavigationStatus()
+        }, 100L)
+    }
+
+    private fun awaitRouteDrawn(view: NavigationView, attempt: Int) {
+        if (destroyed || attempt > 200) return
+        mainHandler.postDelayed({
+            val count = runCatching { routeSourceFeatureCount(view) }.getOrDefault(0)
+            if (count > 0) {
+                val state = logNavigationLayers(view, "after route call")
+                if (state.featureCount > 0 && state.visible) {
+                    Log.d(TAG, "route line added: pointCount=${state.pointCount} featureCount=${state.featureCount}")
+                }
+                updateNavigationStatus()
+            } else {
+                awaitRouteDrawn(view, attempt + 1)
             }
         }, 100L)
     }
@@ -687,13 +760,18 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             }
             val routeLayer = style.getLayer(ROUTE_LAYER_ID)
             val routeLine = routeLayer as? LineLayer
-            val visibilityValue = readLayerProperty("visibility") { routeLine?.visibility?.value }
-            val visible = visibilityValue == "visible"
-            val opacity = readLayerProperty("opacity") { routeLine?.lineOpacity?.value }
-            val width = readLayerProperty("width") { routeLine?.lineWidth?.value }
+            val visibilityValue = readLayerProperty("visibility") { routeLine?.visibility?.toString() }
+            val visible = visibilityValue == "visible" || visibilityValue.contains("visible")
+            val opacity = readLayerProperty("opacity") { routeLine?.lineOpacity?.toString() }
+            val width = readLayerProperty("width") { routeLine?.lineWidth?.toString() }
             val routeIndex = style.layers.indexOfFirst { it.id == ROUTE_LAYER_ID }
+            val routeSource = style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+            val styleSource = style.getSource(ROUTE_SOURCE_ID)
+            val sourceListIds = style.sources.map { it.id }
+            val sourceInStyleList = sourceListIds.contains(ROUTE_SOURCE_ID)
+            val sameSourceObject = routeSource != null && routeSource === styleSource
             val featureCount = try {
-                style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+                routeSource
                     ?.querySourceFeatures(Expression.literal(true))?.size ?: 0
             } catch (error: Throwable) {
                 Log.e(TAG, "layer property unreadable: route source feature count: ${error.message}", error)
@@ -701,7 +779,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             }
             val pointCount = pendingRoute?.let { NavigationSessionState.encodedPolylinePointCount(it.geometry) } ?: 0
             Log.d(TAG, "navigation layers after $stage: relevant=$relevant allCount=${layerIds.size}")
-            Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible visibilityValue=$visibilityValue opacity=$opacity width=$width zOrder=$routeIndex featureCount=$featureCount")
+            Log.d(TAG, "route source read: id=$ROUTE_SOURCE_ID sourceObjectPresent=${routeSource != null} styleSourcePresent=${styleSource != null} sourceInStyleList=$sourceInStyleList sameSourceObject=$sameSourceObject sourceListIds=$sourceListIds")
+            Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible visibilityValue=$visibilityValue opacity=$opacity width=$width zOrder=$routeIndex featureCount=$featureCount locationUpdates=$sessionLocationUpdateCount")
             Log.d(TAG, "navigation camera pitch=${map.cameraPosition.tilt}")
             if (routeLine != null && visible && featureCount > 0) {
                 Log.d(TAG, "route drawn in navigation view")
@@ -726,7 +805,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             return
         }
         val pointCount = NavigationSessionState.encodedPolylinePointCount(route.geometry)
-        Log.d(TAG, "route object $label: geometryPointCount=$pointCount legs=${route.legs.size} geometryNonEmpty=${route.geometry.isNotBlank()} profile=${route.routeOptions?.profile ?: "null"}")
+        val steps = route.legs.flatMap { it.steps }
+        val stepsWithGeometry = steps.count { it.geometry.isNotBlank() }
+        val stepsWithManeuver = steps.count { it.maneuver != null }
+        Log.d(TAG, "route object $label: geometryPointCount=$pointCount legs=${route.legs.size} steps=${steps.size} stepsWithGeometry=$stepsWithGeometry stepsWithManeuver=$stepsWithManeuver geometryNonEmpty=${route.geometry.isNotBlank()} profile=${route.routeOptions?.profile ?: "null"}")
     }
 
     private fun routeKeyForRoute(stopId: String, route: org.maplibre.navigation.core.models.DirectionsRoute): String {
@@ -741,6 +823,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         navigationView?.retrieveMapLibreNavigation()?.removeProgressChangeListener(progressChangeListener)
         progressListenerAdded = false
         firstLocationDiagnosticLogged = false
+        sessionLocationUpdateCount = 0
         progressListenerRemoveCount++
         Log.d(TAG, "progress listener removed: count=$progressListenerRemoveCount source=$source")
     }
@@ -804,6 +887,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         finished = false
         navigationStarted = false
         navigationStartRequested = false
+        previewSessionStarted = false
+        driverStartedNavigation = false
+        speechPlayer?.setMuted(true)
         styleLoaded = false
         styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
         scheduleStartupTimeout()
@@ -854,10 +940,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     override fun onNavigationRunning() {
-        navigationStarted = true
+        previewSessionStarted = true
         navigationStartRequested = false
         Log.d(TAG, "navigation session running")
-        showNavigationBubbleShell()
+        if (driverStartedNavigation) showNavigationBubbleShell()
         updateNavigationStatus()
     }
 
@@ -891,6 +977,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
         navigationView?.stopNavigation()
         removeProgressListenerIfNeeded("activity destroyed")
+        speechPlayer?.onDestroy()
+        speechPlayer = null
         if (navigationViewCreated) navigationView?.onDestroy()
         navigationViewCreated = false
         if (routeRequestCancelledByUser) executor.shutdownNow()
