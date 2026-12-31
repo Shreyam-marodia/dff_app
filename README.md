@@ -84,8 +84,17 @@ logs in with a truck account, and sends them to the backend over HTTPS.
   Matching keys reuse the existing region, including while it downloads; live
   GPS is not separately included in the key.
 - Native navigation shows floating ETA, remaining-distance, and speed bubbles
-  above the bottom inset. They remain `--` until real navigation progress is
-  received.
+  in a translucent 120 dp card at the top-right, below the status bar. They
+  remain `--` until real navigation progress is received. Start/Cancel/End stay
+  in a bottom bar above the Android navigation bar.
+- The navigation overlay stores the status-bar and navigation-bar insets. The
+  bottom bar applies the navigation-bar inset as padding and margin, and the
+  MapLibre map is padded with the measured bottom-bar height plus the system
+  insets so the driver's location arrow remains visible. Each update logs
+  `navigation map padding: top=<t> bottom=<b> barHeight=<h>`.
+- After the native navigation view is initialized, its hierarchy is inspected
+  once for a library bottom sheet. Any detected sheet logs its class, id, peek
+  height, state, and whether it overlaps the custom bottom bar.
 - Native Android turn-by-turn navigation is launched through the
   `wastekmc/navigation` MethodChannel. It uses the same Valhalla base URL,
   MapLibre Navigation 5.0.1, voice guidance, and off-route detection.
