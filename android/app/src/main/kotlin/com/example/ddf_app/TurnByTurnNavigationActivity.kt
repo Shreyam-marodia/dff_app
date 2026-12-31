@@ -566,7 +566,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     Log.d(TAG, "style set (day/night): $styleUrl")
                     Log.d(TAG, "style reload route handling: SDK NavigationMapRoute redraw is in effect")
                     Log.d(TAG, "style loaded; awaiting prepared preview session")
-                    updateNavigationStatus()
+                    waitForRouteSourceBeforeSession(view, 1)
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
                     finishWithError(ValhallaRouteErrorCode.NETWORK, error.message ?: "Map style failed")
@@ -587,6 +587,22 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         }
         styleTimeoutRunnable = timeout
         mainHandler.postDelayed(timeout, STYLE_TIMEOUT_MS)
+    }
+
+    private fun waitForRouteSourceBeforeSession(view: NavigationView, attempt: Int) {
+        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap()
+        val sourceReady = map?.style?.getSource(ROUTE_SOURCE_ID) != null
+        if (sourceReady) {
+            Log.d(TAG, "route source ready before session start: attempt=$attempt")
+            updateNavigationStatus()
+        } else if (attempt >= 50) {
+            Log.d(TAG, "route source not ready after 2.5 s")
+            updateNavigationStatus()
+        } else {
+            mainHandler.postDelayed({
+                waitForRouteSourceBeforeSession(view, attempt + 1)
+            }, 50L)
+        }
     }
 
     private fun startNavigation(
