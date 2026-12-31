@@ -65,6 +65,8 @@ class MainActivity : FlutterActivity() {
                     val maxLon = (args?.get("maxLon") as? Number)?.toDouble()
                     val styleUrl = args?.get("styleUrl") as? String
                     val regionKey = args?.get("regionKey") as? String
+                    val stopId = args?.get("stopId") as? String
+                    val geometryHash = args?.get("geometryHash") as? String
                     if (listOf(minLat, minLon, maxLat, maxLon).any { it == null } || styleUrl.isNullOrBlank() || regionKey.isNullOrBlank()) {
                         result.error("INVALID_ARGUMENT", "Offline route bounds and style are required", null)
                         return@setMethodCallHandler
@@ -73,6 +75,7 @@ class MainActivity : FlutterActivity() {
                         .include(LatLng(minLat!!, minLon!!))
                         .include(LatLng(maxLat!!, maxLon!!))
                         .build()
+                    Log.d("WKMC_NAV", "offline region key: stop_id=$stopId geometry_hash=$geometryHash key=$regionKey zoom=14..18 padding_m=1000")
                     if (offlineRegionKey == regionKey && offlineRegion != null || offlinePendingKey == regionKey) {
                         Log.d("WKMC_NAV", "offline region reused: key=$regionKey")
                         result.success(mapOf("status" to "reused"))
@@ -207,6 +210,7 @@ class MainActivity : FlutterActivity() {
                 val args = call.arguments as? Map<*, *>
                 val intent = Intent(this, TurnByTurnNavigationActivity::class.java).apply {
                     putExtra(TurnByTurnNavigationActivity.EXTRA_STOP_ID, args?.get("stopId") as? String)
+                    putExtra(TurnByTurnNavigationActivity.EXTRA_REGION_KEY, args?.get("regionKey") as? String)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_ORIGIN_LAT, (args?.get("originLat") as? Number)?.toDouble() ?: Double.NaN)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_ORIGIN_LON, (args?.get("originLon") as? Number)?.toDouble() ?: Double.NaN)
                     putExtra(TurnByTurnNavigationActivity.EXTRA_ORIGIN_SPEED_MPS, (args?.get("originSpeedMps") as? Number)?.toDouble() ?: 0.0)

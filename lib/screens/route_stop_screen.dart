@@ -79,6 +79,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
       to: LatLng(stop.lat, stop.lon),
     );
     final routeKey = offlineRegionKey(stop.stopId, routeResult.points);
+    final geometryHash = offlineRegionGeometryHash(routeResult.points);
     if (_offlineRouteKey != null && _offlineRouteKey != routeKey) {
       await _nativeNavigationService.clearOfflineRoute(reason: 'route changed');
     }
@@ -89,7 +90,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
       _loadingRoute = false;
     });
     _offlineRouteKey = routeKey;
-    final bounds = routeResult.bounds.paddedByMeters(1000);
+    final bounds = offlineRegionBounds(routeResult.points).paddedByMeters(1000);
     _mapController.fitCamera(
       CameraFit.bounds(
         bounds: LatLngBounds(
@@ -104,6 +105,8 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
         bounds: bounds,
         styleUrl: 'https://tiles.openfreemap.org/styles/liberty',
         regionKey: routeKey,
+        stopId: stop.stopId,
+        geometryHash: geometryHash,
       );
     } catch (_) {
       // Flutter map remains usable if native offline caching is unavailable.
@@ -419,6 +422,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
         stopId: stop.stopId,
         destLat: stop.lat,
         destLon: stop.lon,
+        regionKey: _offlineRouteKey,
       );
       if (!mounted || result.isSuccess || result.isCancelled) return;
       ScaffoldMessenger.of(context).showSnackBar(

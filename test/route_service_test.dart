@@ -37,6 +37,17 @@ void main() {
     );
   });
 
+  test('offline region bounds round route geometry to five decimals', () {
+    final bounds = offlineRegionBounds(const [
+      LatLng(22.572601, 88.363901),
+      LatLng(22.574009, 88.365009),
+    ]);
+    expect(bounds.minLat, 22.57260);
+    expect(bounds.minLon, 88.36390);
+    expect(bounds.maxLat, 22.57401);
+    expect(bounds.maxLon, 88.36501);
+  });
+
   test('lookahead uses fallback, normal speed, and clamps', () {
     expect(lookaheadMetersForSpeed(3 / 3.6), 300);
     expect(lookaheadMetersForSpeed(10 / 3.6), 300);

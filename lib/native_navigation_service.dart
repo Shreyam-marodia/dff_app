@@ -46,11 +46,13 @@ class NativeNavigationService {
     required String stopId,
     required double destLat,
     required double destLon,
+    String? regionKey,
   }) async {
     final gps = await _gpsService.getCurrentPosition();
     final raw = await _channel
         .invokeMethod<Object?>('startTurnByTurnNavigation', <String, Object?>{
           'stopId': stopId,
+          'regionKey': regionKey,
           'originLat': gps.lat,
           'originLon': gps.lon,
           'originSpeedMps': gps.speedMps,
@@ -105,6 +107,8 @@ extension GoogleMapsNavigation on NativeNavigationService {
     required RouteBounds bounds,
     required String styleUrl,
     required String regionKey,
+    required String stopId,
+    required String geometryHash,
   }) async {
     await _channel.invokeMethod<Object?>('prepareOfflineRoute', {
       'minLat': bounds.minLat,
@@ -113,6 +117,8 @@ extension GoogleMapsNavigation on NativeNavigationService {
       'maxLon': bounds.maxLon,
       'styleUrl': styleUrl,
       'regionKey': regionKey,
+      'stopId': stopId,
+      'geometryHash': geometryHash,
     });
   }
 

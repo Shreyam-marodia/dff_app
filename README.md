@@ -79,14 +79,24 @@ logs in with a truck account, and sends them to the backend over HTTPS.
   1 km route padding, zoom levels 14–18, and a 2,000-tile cap. The actual tile
   count is logged before download; regions above the cap are skipped. The old
   region is removed only when its stop/geometry key changes or the stop is
-  completed. The key is `stop_id` plus the SHA-256 hash of the route geometry;
-  matching keys reuse the existing region, including while it downloads.
+  completed. The key inputs are `stop_id`, the SHA-256 hash of the route
+  geometry rounded to five decimal places, zoom `14..18`, and 1,000 m padding.
+  Matching keys reuse the existing region, including while it downloads; live
+  GPS is not separately included in the key.
 - Native navigation shows floating ETA, remaining-distance, and speed bubbles
   above the bottom inset. They remain `--` until real navigation progress is
   received.
 - Native Android turn-by-turn navigation is launched through the
   `wastekmc/navigation` MethodChannel. It uses the same Valhalla base URL,
   MapLibre Navigation 5.0.1, voice guidance, and off-route detection.
+- The native navigation route is passed through `NavigationViewOptions.directionsRoute`
+  and drawn by MapLibre Navigation's own `NavigationView.drawRoute` renderer.
+  The diagnostic logs identify its route layer as
+  `mapbox-navigation-route-layer` and source as
+  `mapbox-navigation-route-source`; shield and waypoint IDs are also logged.
+  The route is reapplied after every loaded style. Only the Cancel button may
+  cancel preparation; configuration changes retain the route request and
+  restore the saved route and key.
 - `url_launcher` opens external turn-by-turn navigation for a selected stop.
 - Launcher icons and Android splash screens are generated from the root
   `icon.png` using `flutter_launcher_icons` and `flutter_native_splash`.

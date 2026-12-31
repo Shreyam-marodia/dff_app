@@ -30,10 +30,13 @@ import org.maplibre.android.MapLibre
 import org.maplibre.navigation.core.navigation.MapLibreNavigationOptions
 import org.maplibre.navigation.core.routeprogress.ProgressChangeListener
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.LineLayer
 import com.example.ddf_app.navigation.NavigationCameraMath
 import com.example.ddf_app.navigation.NavigationCardFormatter
 import com.example.ddf_app.navigation.NavigationPhase
 import com.example.ddf_app.navigation.NavigationPhaseMachine
+import com.example.ddf_app.navigation.NavigationSessionState
 import org.maplibre.navigation.location.gms.GoogleLocationEngine
 import com.example.ddf_app.navigation.ValhallaRouteClient
 import com.example.ddf_app.navigation.ValhallaRouteErrorCode
@@ -45,6 +48,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.URL
+import java.security.MessageDigest
 
 class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, OnNavigationReadyCallback {
     companion object {
@@ -56,6 +60,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         const val EXTRA_DEST_LON = "destLon"
         const val EXTRA_STYLE_URL = "styleUrl"
         const val EXTRA_ROUTING_BASE_URL = "routingBaseUrl"
+        const val EXTRA_REGION_KEY = "regionKey"
         const val EXTRA_RESULT = "navigationResult"
         private const val DEFAULT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
         private const val DEFAULT_ROUTING_BASE_URL = "https://valhalla1.openstreetmap.de"
@@ -70,6 +75,12 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         private const val STATE_DEST_LON = "wkmc.destLon"
         private const val STATE_STYLE_URL = "wkmc.styleUrl"
         private const val STATE_ROUTING_BASE_URL = "wkmc.routingBaseUrl"
+        private const val STATE_ROUTE_KEY = "wkmc.routeKey"
+        private const val ROUTE_LAYER_ID = "mapbox-navigation-route-layer"
+        private const val ROUTE_SOURCE_ID = "mapbox-navigation-route-source"
+        private const val ROUTE_SHIELD_LAYER_ID = "mapbox-navigation-route-shield-layer"
+        private const val WAYPOINT_SOURCE_ID = "mapbox-navigation-waypoint-source"
+        private const val WAYPOINT_LAYER_ID = "mapbox-navigation-waypoint-layer"
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -108,6 +119,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var routeLoading = false
     private var navigationStarted = false
     private var navigationStartRequested = false
+    private var routeKey = ""
+    private var progressListenerAdded = false
+    private var progressListenerAddCount = 0
+    private var progressListenerRemoveCount = 0
+    private var routeRequestCancelledByUser = false
     private val progressChangeListener = ProgressChangeListener { location, progress ->
         mainHandler.post {
             navigationStarted = true
@@ -132,6 +148,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         routingBaseUrl = savedInstanceState?.getString(STATE_ROUTING_BASE_URL)
             ?: intent.getStringExtra(EXTRA_ROUTING_BASE_URL).takeUnless { it.isNullOrBlank() }
             ?: DEFAULT_ROUTING_BASE_URL
+        routeKey = savedInstanceState?.getString(STATE_ROUTE_KEY)
+            ?: intent.getStringExtra(EXTRA_REGION_KEY).orEmpty()
         originLat = savedInstanceState?.getDouble(STATE_ORIGIN_LAT, Double.NaN)
             ?: intent.getDoubleExtra(EXTRA_ORIGIN_LAT, Double.NaN)
         originLon = savedInstanceState?.getDouble(STATE_ORIGIN_LON, Double.NaN)
@@ -146,7 +164,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         savedInstanceState?.getString(STATE_ROUTE_JSON)?.let { routeJson ->
             try {
                 pendingRoute = org.maplibre.navigation.core.models.DirectionsRoute.fromJson(routeJson)
-                Log.d(TAG, "restored route and stop details from saved state")
+                Log.d(TAG, "route reused: stop_id=$stopId key=$routeKey")
             } catch (error: Exception) {
                 Log.e(TAG, "route restore exception: ${error.message}", error)
             }
@@ -249,9 +267,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 mainHandler.post {
                     routeLoading = false
                     pendingRoute = parsed.route
+                    if (routeKey.isBlank()) routeKey = routeKeyForRoute(stopId, parsed.route)
                     if (readinessCallbackReceived) {
                         startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     }
+                    Log.d(TAG, "route fetched: stop_id=$stopId key=$routeKey")
                     Log.d(TAG, "route parsed; waiting for map style")
                     updateNavigationStatus()
                     loadStyleIfReady()
@@ -321,7 +341,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 tag = "cancel"
                 text = "Cancel"
                 setOnClickListener {
+                    Log.d(TAG, "preparation cancel source: Cancel button tap")
                     Log.d(TAG, "navigation preparation cancelled")
+                    routeRequestCancelledByUser = true
                     routeClient.cancel()
                     routeFuture?.cancel(true)
                     finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
@@ -459,7 +481,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     styleLoaded = true
                     styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     Log.d(TAG, "style set (day/night): $styleUrl")
-                    if (navigationStarted) pendingRoute?.let { addRouteLine(view, it) }
+                    if (NavigationSessionState.shouldReapplyRouteAfterStyleLoad(styleLoaded, pendingRoute != null)) pendingRoute?.let {
+                        addRouteLine(view, it)
+                        logNavigationLayers(view, "style loaded")
+                    }
                     updateNavigationStatus()
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
@@ -488,6 +513,13 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         route: org.maplibre.navigation.core.models.DirectionsRoute,
     ) {
         try {
+            if (progressListenerAdded) {
+                Log.d(TAG, "progress listener already registered; refusing duplicate add")
+                return
+            }
+            progressListenerAdded = true
+            progressListenerAddCount++
+            Log.d(TAG, "progress listener added: count=$progressListenerAddCount")
             val options = NavigationViewOptions.builder()
                 .directionsRoute(route)
                 .lightThemeResId(R.style.WkmcNavigationViewLight)
@@ -499,10 +531,20 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .build()
             Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
-            addRouteLine(view, route)
             view.startNavigation(options)
             Log.d(TAG, "navigation started")
+            val session = view.retrieveMapLibreNavigation()
+            val sessionRoute = session?.route
+            if (sessionRoute != null) {
+                val summary = NavigationSessionState.summary(sessionRoute)
+                Log.d(TAG, "session route set: steps=${summary.stepCount} pointCount=${summary.pointCount}")
+            } else {
+                Log.e(TAG, "session route set: missing")
+            }
+            addRouteLine(view, route)
+            logNavigationLayers(view, "session route set")
         } catch (error: Exception) {
+            removeProgressListenerIfNeeded("start failure")
             Log.e(TAG, "navigation start exception: ${error.message}", error)
             finishWithError(ValhallaRouteErrorCode.NOT_READY, error.message ?: "Navigation start failed")
         }
@@ -573,23 +615,46 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             return
         }
         view.drawRoute(route)
-        Log.d(TAG, "route line added: pointCount=${countEncodedPolylinePoints(route.geometry)}")
+        Log.d(TAG, "route line added: pointCount=${NavigationSessionState.encodedPolylinePointCount(route.geometry)}")
     }
 
-    private fun countEncodedPolylinePoints(encoded: String): Int {
-        var index = 0
-        var points = 0
-        while (index < encoded.length) {
-            repeat(2) {
-                var byte: Int
-                do {
-                    if (index >= encoded.length) return points
-                    byte = encoded[index++].code - 63
-                } while (byte >= 0x20)
-            }
-            points++
+    private fun logNavigationLayers(view: NavigationView, stage: String) {
+        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap() ?: return
+        val style = map.style ?: return
+        val layerIds = style.layers.map { it.id }
+        val relevant = layerIds.filter { id ->
+            id.contains("route", ignoreCase = true) ||
+                id.contains("offline", ignoreCase = true) ||
+                id.contains("label", ignoreCase = true) ||
+                id == ROUTE_SOURCE_ID || id == ROUTE_LAYER_ID
         }
-        return points
+        val routeLayer = style.getLayer(ROUTE_LAYER_ID)
+        val routeLine = routeLayer as? LineLayer
+        val visible = routeLine?.visibility?.value == "visible"
+        val opacity = routeLine?.lineOpacity?.value
+        val width = routeLine?.lineWidth?.value
+        val routeIndex = style.layers.indexOfFirst { it.id == ROUTE_LAYER_ID }
+        Log.d(TAG, "navigation layers after $stage: relevant=$relevant allCount=${layerIds.size}")
+        Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible opacity=$opacity width=$width zOrder=$routeIndex")
+        Log.d(TAG, "navigation camera pitch=${map.cameraPosition.tilt}")
+        if (routeLine != null && visible && (opacity ?: 0f) > 0f && (width ?: 0f) > 0f) {
+            Log.d(TAG, "route drawn in navigation view")
+        }
+    }
+
+    private fun routeKeyForRoute(stopId: String, route: org.maplibre.navigation.core.models.DirectionsRoute): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(route.geometry.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "$stopId:$digest"
+    }
+
+    private fun removeProgressListenerIfNeeded(source: String) {
+        if (!progressListenerAdded) return
+        navigationView?.retrieveMapLibreNavigation()?.removeProgressChangeListener(progressChangeListener)
+        progressListenerAdded = false
+        progressListenerRemoveCount++
+        Log.d(TAG, "progress listener removed: count=$progressListenerRemoveCount source=$source")
     }
 
     private fun hasLocationPermission(): Boolean =
@@ -690,11 +755,13 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
 
     override fun onCancelNavigation() {
         Log.d(TAG, "navigation cancelled")
+        removeProgressListenerIfNeeded("navigation cancelled")
         finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
     }
 
     override fun onNavigationFinished() {
         Log.d(TAG, "navigation finished")
+        removeProgressListenerIfNeeded("navigation finished")
         finishOnce(hashMapOf("status" to "success", "code" to "COMPLETED"))
     }
 
@@ -717,7 +784,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             ))
             return
         }
+        Log.d(TAG, "preparation cancel source: back gesture")
         navigationView?.stopNavigation()
+        removeProgressListenerIfNeeded("back gesture")
         finishOnce(hashMapOf("status" to "cancelled", "code" to "CANCELLED"))
     }
 
@@ -726,19 +795,24 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         destroyed = true
         styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
         startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
-        routeClient.cancel()
-        routeFuture?.cancel(true)
+        if (routeRequestCancelledByUser) {
+            routeClient.cancel()
+            routeFuture?.cancel(true)
+        } else {
+            Log.d(TAG, "lifecycle/configuration change: route request retained")
+        }
         navigationView?.stopNavigation()
-        Log.d(TAG, "progress listener removed")
+        removeProgressListenerIfNeeded("activity destroyed")
         if (navigationViewCreated) navigationView?.onDestroy()
         navigationViewCreated = false
-        executor.shutdownNow()
+        if (routeRequestCancelledByUser) executor.shutdownNow()
         super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         Log.d(TAG, "saving route and stop details for configuration change")
         pendingRoute?.let { outState.putString(STATE_ROUTE_JSON, it.toJson()) }
+        outState.putString(STATE_ROUTE_KEY, routeKey)
         outState.putString(STATE_STOP_ID, stopId)
         outState.putDouble(STATE_ORIGIN_LAT, originLat)
         outState.putDouble(STATE_ORIGIN_LON, originLon)

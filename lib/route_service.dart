@@ -5,12 +5,33 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:crypto/crypto.dart';
 
-String offlineRegionKey(String stopId, List<LatLng> geometry) {
+String offlineRegionGeometryHash(List<LatLng> geometry) {
   final geometryString = geometry
-      .map((point) => '${point.latitude.toStringAsFixed(7)},${point.longitude.toStringAsFixed(7)}')
+      .map((point) => '${point.latitude.toStringAsFixed(5)},${point.longitude.toStringAsFixed(5)}')
       .join(';');
   final digest = sha256.convert(geometryString.codeUnits);
-  return '$stopId:${digest.toString()}';
+  return digest.toString();
+}
+
+String offlineRegionKey(String stopId, List<LatLng> geometry) {
+  return '$stopId:${offlineRegionGeometryHash(geometry)}';
+}
+
+RouteBounds offlineRegionBounds(List<LatLng> geometry) {
+  final rounded = geometry
+      .map((point) => LatLng(
+            double.parse(point.latitude.toStringAsFixed(5)),
+            double.parse(point.longitude.toStringAsFixed(5)),
+          ))
+      .toList();
+  final lats = rounded.map((point) => point.latitude);
+  final lons = rounded.map((point) => point.longitude);
+  return RouteBounds(
+    minLat: lats.reduce(min),
+    minLon: lons.reduce(min),
+    maxLat: lats.reduce(max),
+    maxLon: lons.reduce(max),
+  );
 }
 
 double lookaheadMetersForSpeed(double speedMps) {
