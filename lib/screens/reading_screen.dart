@@ -194,6 +194,12 @@ class _ReadingScreenState extends State<ReadingScreen> {
                               : Theme.of(context).colorScheme.error,
                         ),
                       ),
+                      if (readiness.distanceM != null &&
+                          readiness.accuracyM != null)
+                        Text(
+                          'Distance ${readiness.distanceM!.toStringAsFixed(1)} m '
+                          '• accuracy ${readiness.accuracyM!.toStringAsFixed(1)} m',
+                        ),
                       const SizedBox(height: 12),
                       ValueListenableBuilder<bool>(
                         valueListenable: widget.controller.isTakingReading,

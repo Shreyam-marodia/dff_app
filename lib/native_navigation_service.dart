@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import 'gps_service.dart';
+import 'route_service.dart';
 
 enum NativeNavigationStatus { success, cancelled, failed }
 
@@ -71,5 +72,48 @@ class NativeNavigationService {
       raw['code']?.toString() ?? 'ERROR',
       raw['message']?.toString() ?? 'Navigation failed',
     );
+  }
+}
+
+enum GoogleMapsLaunchStatus { launched, fallback }
+
+class GoogleMapsLaunchResult {
+  const GoogleMapsLaunchResult(this.status);
+
+  final GoogleMapsLaunchStatus status;
+}
+
+extension GoogleMapsNavigation on NativeNavigationService {
+  Future<GoogleMapsLaunchResult> launchGoogleMaps({
+    required double lat,
+    required double lon,
+  }) async {
+    final raw = await _channel.invokeMethod<Object?>('launchGoogleMaps', {
+      'lat': lat,
+      'lon': lon,
+    });
+    final status = raw is Map ? raw['status']?.toString() : null;
+    return GoogleMapsLaunchResult(
+      status == 'fallback'
+          ? GoogleMapsLaunchStatus.fallback
+          : GoogleMapsLaunchStatus.launched,
+    );
+  }
+
+  Future<void> prepareOfflineRoute({
+    required RouteBounds bounds,
+    required String styleUrl,
+  }) async {
+    await _channel.invokeMethod<Object?>('prepareOfflineRoute', {
+      'minLat': bounds.minLat,
+      'minLon': bounds.minLon,
+      'maxLat': bounds.maxLat,
+      'maxLon': bounds.maxLon,
+      'styleUrl': styleUrl,
+    });
+  }
+
+  Future<void> clearOfflineRoute() async {
+    await _channel.invokeMethod<Object?>('clearOfflineRoute');
   }
 }

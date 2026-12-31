@@ -94,4 +94,17 @@ void main() {
       throwsA(isA<TimeoutException>()),
     );
   });
+
+  test('reports Google Maps app fallback from native bridge', () async {
+    channel.setMockMethodCallHandler((call) async {
+      expect(call.method, 'launchGoogleMaps');
+      expect((call.arguments as Map)['lat'], 22.574);
+      return <String, Object>{'status': 'fallback'};
+    });
+    final result = await NativeNavigationService(
+      channel: channel,
+      gpsService: gps,
+    ).launchGoogleMaps(lat: 22.574, lon: 88.365);
+    expect(result.status, GoogleMapsLaunchStatus.fallback);
+  });
 }

@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.models import ReadingPayload
-from src.validation import haversine_distance_m, timestamp_date
+from src.validation import geofence_accepts, haversine_distance_m, timestamp_date
 
 
 def payload() -> ReadingPayload:
@@ -55,3 +55,9 @@ def test_haversine_distance_is_reasonable() -> None:
 def test_timestamp_date_is_utc() -> None:
     timestamp = int(datetime(2026, 1, 2, tzinfo=UTC).timestamp())
     assert timestamp_date(timestamp).isoformat() == "2026-01-02"
+
+
+def test_accuracy_adjusted_geofence_accepts_and_rejects() -> None:
+    assert geofence_accepts(60.0, 20.0, 50.0)
+    assert not geofence_accepts(60.0, 5.0, 50.0)
+    assert not geofence_accepts(10.0, 50.1, 50.0)

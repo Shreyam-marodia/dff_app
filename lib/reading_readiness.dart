@@ -8,12 +8,16 @@ class ReadingReadiness {
     required this.isReady,
     required this.reason,
     this.distanceM,
+    this.accuracyM,
   });
 
   final bool isReady;
   final String reason;
   final double? distanceM;
+  final double? accuracyM;
 }
+
+const maxAcceptedGpsAccuracyM = 50.0;
 
 ReadingReadiness evaluateReadingReadiness({
   required bool bleConnected,
@@ -38,6 +42,13 @@ ReadingReadiness evaluateReadingReadiness({
       reason: 'Mock location is not allowed',
     );
   }
+  if (gps.accuracyM > maxAcceptedGpsAccuracyM) {
+    return ReadingReadiness(
+      isReady: false,
+      reason: 'GPS too weak, wait for a better fix.',
+      accuracyM: gps.accuracyM,
+    );
+  }
   if (stop == null) {
     return const ReadingReadiness(
       isReady: false,
@@ -51,19 +62,21 @@ ReadingReadiness evaluateReadingReadiness({
     );
   }
   final distance = haversineDistanceM(gps.lat, gps.lon, stop.lat, stop.lon);
-  if (distance > stop.radiusM) {
+  if (distance - gps.accuracyM > stop.radiusM) {
     return ReadingReadiness(
       isReady: false,
       reason:
           '${distance.toStringAsFixed(1)} m from stop; '
           '${stop.radiusM.toStringAsFixed(1)} m radius',
       distanceM: distance,
+      accuracyM: gps.accuracyM,
     );
   }
   return ReadingReadiness(
     isReady: true,
     reason: 'Ready to take reading',
     distanceM: distance,
+    accuracyM: gps.accuracyM,
   );
 }
 

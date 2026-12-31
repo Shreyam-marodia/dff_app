@@ -32,6 +32,7 @@ import com.example.ddf_app.navigation.ValhallaRouteErrorCode
 import com.example.ddf_app.navigation.ValhallaRouteException
 import com.example.ddf_app.navigation.ValhallaRouteRequest
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -51,6 +52,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         private const val DEFAULT_ROUTING_BASE_URL = "https://valhalla1.openstreetmap.de"
         private const val TAG = "WKMC_NAV"
         private const val STYLE_TIMEOUT_MS = 10_000L
+        private const val STARTUP_TIMEOUT_MS = 20_000L
         private const val STATE_ROUTE_JSON = "wkmc.routeJson"
         private const val STATE_STOP_ID = "wkmc.stopId"
         private const val STATE_ORIGIN_LAT = "wkmc.originLat"
@@ -67,7 +69,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var navigationView: NavigationView? = null
     private var finished = false
     private var navigationViewCreated = false
-    private var navigationReady = false
+    private var readinessCallbackReceived = false
+    private var startupTimeoutRunnable: Runnable? = null
+    private var routeFuture: Future<*>? = null
     private var pendingRoute: org.maplibre.navigation.core.models.DirectionsRoute? = null
     private var styleUrl = DEFAULT_STYLE_URL
     private var routingBaseUrl = DEFAULT_ROUTING_BASE_URL
@@ -84,6 +88,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var destLat = Double.NaN
     private var destLon = Double.NaN
     private var bottomSystemInset = 0
+    private var destroyed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.d(TAG, "onCreate: initializing MapLibre")
@@ -123,7 +128,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         Log.d(TAG, "creating NavigationView")
         val root = FrameLayout(this)
         navigationRoot = root
-        val view = NavigationView(this)
+        val view = layoutInflater.inflate(R.layout.wkmc_navigation_view, root, false) as NavigationView
         navigationView = view
         view.onCreate(savedInstanceState)
         navigationViewCreated = true
@@ -153,6 +158,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         ViewCompat.requestApplyInsets(root)
         Log.d(TAG, "calling NavigationView.initialize")
         view.initialize(this)
+        scheduleStartupTimeout()
         if (pendingRoute == null) {
             fetchRouteAndStart()
         } else {
@@ -192,7 +198,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             finishWithError(ValhallaRouteErrorCode.PARSE, "Navigation coordinates are missing")
             return
         }
-        executor.execute {
+        routeFuture = executor.submit {
             try {
                 Log.d(TAG, "fetching Valhalla route from $routingBaseUrl")
                 val parsed = routeClient.fetch(
@@ -201,6 +207,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 )
                 mainHandler.post {
                     pendingRoute = parsed.route
+                    if (readinessCallbackReceived) {
+                        startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
+                    }
                     Log.d(TAG, "route parsed; waiting for map style")
                     showStartNavigationButton()
                     loadStyleIfReady()
@@ -216,13 +225,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     override fun onNavigationReady(ready: Boolean) {
-        Log.d(TAG, "NavigationView ready=$ready")
-        if (!ready) {
-            finishWithError(ValhallaRouteErrorCode.PARSE, "MapLibre navigation could not initialize")
-            return
+        Log.d(TAG, "readiness callback received (isRunning=$ready)")
+        readinessCallbackReceived = true
+        if (pendingRoute != null) {
+            startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
         }
-        Log.d(TAG, "navigation ready")
-        navigationReady = true
         showStartNavigationButton()
         loadStyleIfReady()
     }
@@ -240,10 +247,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         statusText = status
         val button = Button(this).apply {
             text = "Start navigation"
-            isEnabled = pendingRoute != null && styleLoaded
+            isEnabled = pendingRoute != null && readinessCallbackReceived && styleLoaded
             setOnClickListener {
                 Log.d(TAG, "Start navigation button tapped")
-                if (!navigationReady || !styleLoaded) {
+                if (!readinessCallbackReceived || !styleLoaded) {
                     Log.d(TAG, "navigation start waiting for route/style readiness")
                     status.text = "Loading map…"
                     return@setOnClickListener
@@ -266,13 +273,13 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     private fun updateStartControlState() {
-        val ready = pendingRoute != null && styleLoaded
+        val ready = pendingRoute != null && readinessCallbackReceived && styleLoaded
         startButton?.isEnabled = ready
         statusText?.text = if (ready) "Route ready" else "Loading map…"
     }
 
     private fun loadStyleIfReady() {
-        if (!navigationReady || pendingRoute == null || styleLoaded) return
+        if (!readinessCallbackReceived || pendingRoute == null || styleLoaded) return
         val view = navigationView ?: return
         if (pendingRoute == null) return
         Log.d(TAG, "loading navigation style day/night: $styleUrl")
@@ -292,7 +299,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private fun startNavigationIfReady() {
         val view = navigationView ?: return
         val route = pendingRoute ?: return
-        if (!navigationReady || !styleLoaded) {
+        if (!readinessCallbackReceived || !styleLoaded) {
             statusText?.text = "Loading map…"
             return
         }
@@ -345,10 +352,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     ) {
         val map = view.retrieveNavigationmapLibreMap()?.retrieveMap()
         if (map == null) {
-            finishWithError(ValhallaRouteErrorCode.PARSE, "Map style failed: Navigation map is unavailable")
+            finishWithError(ValhallaRouteErrorCode.NOT_READY, "Map style failed: Navigation map is unavailable")
             return
         }
         styleLoaded = false
+        Log.d(TAG, "style set: $styleUrl")
         Log.d(TAG, "requesting map style: $styleUrl")
         try {
             map.setStyle(styleUrl) {
@@ -360,18 +368,19 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     updateStartControlState()
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
-                    finishWithError(ValhallaRouteErrorCode.PARSE, error.message ?: "Map style failed")
+                    finishWithError(ValhallaRouteErrorCode.NETWORK, error.message ?: "Map style failed")
                 }
             }
         } catch (error: Exception) {
             Log.e(TAG, "navigation start exception: ${error.message}", error)
-            finishWithError(ValhallaRouteErrorCode.PARSE, error.message ?: "Navigation start failed")
+            finishWithError(ValhallaRouteErrorCode.NOT_READY, error.message ?: "Navigation start failed")
         }
         val timeout = Runnable {
             if (!styleLoaded) {
                 val host = runCatching { java.net.URL(styleUrl).host }.getOrDefault(styleUrl)
                 val message = "Map style request to '$styleUrl' failed or timed out after ${STYLE_TIMEOUT_MS / 1000} seconds (host: $host)"
                 Log.e(TAG, message)
+                Log.e(TAG, "style failed: $message")
                 finishWithError(ValhallaRouteErrorCode.NETWORK, message)
             }
         }
@@ -392,12 +401,13 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .navigationListener(this)
                 .locationEngine(GoogleLocationEngine(this, Looper.getMainLooper()))
                 .build()
+            Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
             view.startNavigation(options)
             Log.d(TAG, "navigation started")
         } catch (error: Exception) {
             Log.e(TAG, "navigation start exception: ${error.message}", error)
-            finishWithError(ValhallaRouteErrorCode.PARSE, error.message ?: "Navigation start failed")
+            finishWithError(ValhallaRouteErrorCode.NOT_READY, error.message ?: "Navigation start failed")
         }
     }
 
@@ -408,8 +418,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             PackageManager.PERMISSION_GRANTED
 
     private fun finishWithError(code: ValhallaRouteErrorCode, message: String) {
-        Log.e(TAG, "navigation failure [$code]: $message")
+        Log.e(TAG, "navigation failure code=$code message=$message")
+        if (destroyed) return
         mainHandler.post {
+            if (destroyed) return@post
             showFailureOnScreen(code, message)
         }
     }
@@ -435,6 +447,10 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             setPadding(0, 24, 0, 24)
         })
         content.addView(Button(this).apply {
+            text = "Retry"
+            setOnClickListener { retryNavigation() }
+        })
+        content.addView(Button(this).apply {
             text = "Back to app"
             setOnClickListener {
                 finishOnce(hashMapOf(
@@ -445,6 +461,42 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             }
         })
         setContentView(ScrollView(this).apply { addView(content) })
+    }
+
+    private fun retryNavigation() {
+        Log.d(TAG, "retry requested")
+        failureCode = null
+        failureMessage = null
+        finished = false
+        styleLoaded = false
+        styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        scheduleStartupTimeout()
+        navigationRoot?.let {
+            setContentView(it)
+            ViewCompat.requestApplyInsets(it)
+        }
+        showStartNavigationButton()
+        updateStartControlState()
+        if (pendingRoute == null) {
+            fetchRouteAndStart()
+        } else {
+            loadStyleIfReady()
+        }
+    }
+
+    private fun scheduleStartupTimeout() {
+        startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        startupTimeoutRunnable = Runnable {
+            if ((!readinessCallbackReceived || pendingRoute == null) && !finished && !destroyed) {
+                routeClient.cancel()
+                routeFuture?.cancel(true)
+                finishWithError(
+                    ValhallaRouteErrorCode.TIMEOUT,
+                    "Navigation startup did not receive both the readiness callback and parsed route within ${STARTUP_TIMEOUT_MS / 1000} seconds",
+                )
+            }
+        }
+        mainHandler.postDelayed(startupTimeoutRunnable!!, STARTUP_TIMEOUT_MS)
     }
 
     private fun finishOnce(result: HashMap<String, String>) {
@@ -483,7 +535,11 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        destroyed = true
         styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        routeClient.cancel()
+        routeFuture?.cancel(true)
         if (navigationViewCreated) navigationView?.onDestroy()
         navigationViewCreated = false
         executor.shutdownNow()

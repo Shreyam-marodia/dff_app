@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../app_controller.dart';
 import '../gps_service.dart';
@@ -28,6 +27,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
       NativeNavigationService();
   StopEntry? _selected;
   List<LatLng> _route = const [];
+  RouteResult? _routeResult;
   bool _mapMode = true;
   bool _loadingRoute = false;
   Timer? _gpsTimer;
@@ -55,6 +55,9 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
           ? (stops.isEmpty ? null : stops.first)
           : pending.first;
     }
+    if (_selected?.status == StopStatus.done) {
+      _nativeNavigationService.clearOfflineRoute();
+    }
     setState(() {});
     _loadRoute();
   }
@@ -69,15 +72,35 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
     final gps = widget.controller.gpsPosition.value;
     if (stop == null || gps == null || _loadingRoute) return;
     setState(() => _loadingRoute = true);
-    final route = await _routeService.routeOrStraightLine(
+    await _nativeNavigationService.clearOfflineRoute();
+    final routeResult = await _routeService.routeWithMetadata(
       from: LatLng(gps.lat, gps.lon),
       to: LatLng(stop.lat, stop.lon),
     );
     if (!mounted) return;
     setState(() {
-      _route = route;
+      _routeResult = routeResult;
+      _route = routeResult.points;
       _loadingRoute = false;
     });
+    final bounds = routeResult.bounds.paddedByMeters(1000);
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: LatLngBounds(
+          LatLng(bounds.minLat, bounds.minLon),
+          LatLng(bounds.maxLat, bounds.maxLon),
+        ),
+        padding: const EdgeInsets.all(32),
+      ),
+    );
+    try {
+      await _nativeNavigationService.prepareOfflineRoute(
+        bounds: bounds,
+        styleUrl: 'https://tiles.openfreemap.org/styles/liberty',
+      );
+    } catch (_) {
+      // Flutter map remains usable if native offline caching is unavailable.
+    }
   }
 
   @override
@@ -86,6 +109,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
     widget.controller.gpsPosition.removeListener(_gpsChanged);
     _gpsTimer?.cancel();
     _routeService.dispose();
+    _nativeNavigationService.clearOfflineRoute();
     super.dispose();
   }
 
@@ -282,9 +306,11 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
   }
 
   Widget _selectedCard(BuildContext context, StopEntry stop) => Card(
+    elevation: 4,
     margin: EdgeInsets.zero,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -296,9 +322,20 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
             stop.status.name.toUpperCase(),
             style: TextStyle(color: _statusColor(stop.status), fontSize: 12),
           ),
-          if (_loadingRoute) const LinearProgressIndicator(),
+          if (_routeResult != null)
+            Text(
+              '${(_routeResult!.distanceM / 1000).toStringAsFixed(1)} km'
+              '${_routeResult!.durationSeconds == null ? '' : ' • ${(Duration(seconds: _routeResult!.durationSeconds!.round()).inMinutes)} min'}',
+            ),
+          if (_loadingRoute) ...[
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(),
+            const Text('Preparing map and route…'),
+          ],
           FilledButton.icon(
-            onPressed: stop.status == StopStatus.pending
+            onPressed: stop.status == StopStatus.pending &&
+                    !_loadingRoute &&
+                    _routeResult != null
                 ? () => _startTurnByTurn(stop)
                 : null,
             icon: const Icon(Icons.turn_right),
@@ -353,11 +390,21 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
   }
 
   Future<void> _navigate(StopEntry stop) async {
-    final uri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}',
-    );
-    if (await canLaunchUrl(uri))
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    try {
+      final result = await _nativeNavigationService.launchGoogleMaps(
+        lat: stop.lat,
+        lon: stop.lon,
+      );
+      if (!mounted || result.status == GoogleMapsLaunchStatus.launched) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Google Maps app was not found; opened web Maps.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to open Google Maps: $error')),
+      );
+    }
   }
 
   Future<void> _startTurnByTurn(StopEntry stop) async {

@@ -71,6 +71,11 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 - Valhalla road routing is used when online with the `truck` costing profile;
   encoded OSRM-format geometry is decoded for the map preview and the app falls
   back to a straight line when routing is unavailable.
+- The selected route is prefetched into a bounded MapLibre offline region with
+  1 km padding, zoom levels 12–16, and a 2,000-tile cap. The old region is
+  removed when the route changes, the stop is completed, or the screen closes.
+  Regions above the cap are skipped, so world-level zoom 0–11 tiles are not
+  requested.
 - Native Android turn-by-turn navigation is launched through the
   `wastekmc/navigation` MethodChannel. It uses the same Valhalla base URL,
   MapLibre Navigation 5.0.1, voice guidance, and off-route detection.
@@ -239,6 +244,12 @@ Only live sensor capture requires BLE, GPS, and geofence readiness. If the
 driver opens a reading while disconnected, the Reading screen shows an inline
 button to connect the ESP32-S3.
 
+Readings accept a GPS fix when `(distance - accuracy) <= radius_m`, but fixes
+with accuracy worse than 50 m are rejected with “GPS too weak, wait for a
+better fix.” The default stop radius is 50 m. The Reading screen shows both
+the measured distance and GPS accuracy. This geofence rule is enforced by both
+the app and backend.
+
 The Stops view includes:
 
 - Map/list toggle with pending, done, and missed stop styling.
@@ -248,6 +259,10 @@ The Stops view includes:
   fallback.
 - External Google Maps navigation buttons.
 - Native “Start Turn-by-Turn” navigation with GoogleLocationEngine on Android.
+
+The Google Maps button first launches the installed Google Maps app with a
+`google.navigation:q=<lat>,<lon>&mode=d` intent. If the app is not installed,
+the native Android bridge opens the web fallback and Flutter shows a snackbar.
 
 The Valhalla base URL is passed at build time to both Dart and native Android:
 

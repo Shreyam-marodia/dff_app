@@ -27,6 +27,8 @@ enum class ValhallaRouteErrorCode {
     NO_ROUTE,
     PERMISSION,
     CANCELLED,
+    NOT_READY,
+    TIMEOUT,
 }
 
 class ValhallaRouteException(
@@ -164,6 +166,13 @@ class ValhallaRouteClient(
     }
 
     private val cache = ConcurrentHashMap<RouteCacheKey, CachedRoute>()
+    @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
+    fun cancel() {
+        Log.d(TAG, "cancelling active route request")
+        activeConnection?.disconnect()
+    }
 
     fun fetch(
         baseUrl: String,
@@ -196,6 +205,7 @@ class ValhallaRouteClient(
                 error,
             )
         }
+        activeConnection = connection
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT_MS
@@ -239,6 +249,9 @@ class ValhallaRouteClient(
             )
         } finally {
             connection.disconnect()
+            if (activeConnection === connection) {
+                activeConnection = null
+            }
         }
     }
 }

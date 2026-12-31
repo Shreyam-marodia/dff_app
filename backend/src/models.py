@@ -87,7 +87,7 @@ class StopEntry(BaseModel):
     stop_id: str = Field(min_length=1)
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
-    radius_m: float = Field(gt=0.0)
+    radius_m: float = Field(default=50.0, gt=0.0)
     status: Literal["pending", "done", "missed"]
 
     @field_validator("lat", "lon", "radius_m")
@@ -155,7 +155,7 @@ class StopMutation(BaseModel):
 
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
-    radius_m: float = Field(gt=0.0)
+    radius_m: float = Field(default=50.0, gt=0.0)
 
     @field_validator("lat", "lon", "radius_m")
     @classmethod

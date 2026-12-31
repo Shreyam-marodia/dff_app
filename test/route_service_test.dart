@@ -27,6 +27,19 @@ class _Client extends http.BaseClient {
 }
 
 void main() {
+  test('route bounds add approximately one kilometre padding', () {
+    const bounds = RouteBounds(
+      minLat: 22.0,
+      minLon: 88.0,
+      maxLat: 22.01,
+      maxLon: 88.01,
+    );
+    final padded = bounds.paddedByMeters(1000);
+    expect(padded.minLat, lessThan(bounds.minLat));
+    expect(padded.maxLat, greaterThan(bounds.maxLat));
+    expect(padded.minLon, lessThan(bounds.minLon));
+    expect(padded.maxLon, greaterThan(bounds.maxLon));
+  });
   test('posts Valhalla options and decodes the saved OSRM geometry', () async {
     final fixture = await File(
       'test/fixtures/route_sample.json',

@@ -30,3 +30,12 @@ def haversine_distance_m(
         * math.sin(delta_lon / 2.0) ** 2
     )
     return 2.0 * earth_radius_m * math.asin(math.sqrt(haversine))
+
+
+MAX_GPS_ACCURACY_M = 50.0
+
+
+def geofence_accepts(distance_m: float, accuracy_m: float, radius_m: float) -> bool:
+    if accuracy_m > MAX_GPS_ACCURACY_M:
+        return False
+    return distance_m - accuracy_m <= radius_m

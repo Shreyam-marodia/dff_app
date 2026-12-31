@@ -1,7 +1,57 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
+
+class RouteBounds {
+  const RouteBounds({
+    required this.minLat,
+    required this.minLon,
+    required this.maxLat,
+    required this.maxLon,
+  });
+
+  final double minLat;
+  final double minLon;
+  final double maxLat;
+  final double maxLon;
+
+  RouteBounds paddedByMeters(double meters) {
+    final latPad = meters / 111320.0;
+    final midLat = (minLat + maxLat) / 2;
+    final lonPad = meters / (111320.0 * (cos(midLat * pi / 180).abs().clamp(0.2, 1.0)));
+    return RouteBounds(
+      minLat: minLat - latPad,
+      minLon: minLon - lonPad,
+      maxLat: maxLat + latPad,
+      maxLon: maxLon + lonPad,
+    );
+  }
+}
+
+class RouteResult {
+  const RouteResult({
+    required this.points,
+    required this.distanceM,
+    this.durationSeconds,
+  });
+
+  final List<LatLng> points;
+  final double distanceM;
+  final double? durationSeconds;
+
+  RouteBounds get bounds {
+    final lats = points.map((point) => point.latitude);
+    final lons = points.map((point) => point.longitude);
+    return RouteBounds(
+      minLat: lats.reduce(min),
+      minLon: lons.reduce(min),
+      maxLat: lats.reduce(max),
+      maxLon: lons.reduce(max),
+    );
+  }
+}
 
 class RouteService {
   RouteService({http.Client? client, String? routingBaseUrl})
@@ -18,6 +68,13 @@ class RouteService {
   final String _routingBaseUrl;
 
   Future<List<LatLng>> routeOrStraightLine({
+    required LatLng from,
+    required LatLng to,
+  }) async {
+    return (await routeWithMetadata(from: from, to: to)).points;
+  }
+
+  Future<RouteResult> routeWithMetadata({
     required LatLng from,
     required LatLng to,
   }) async {
@@ -56,7 +113,7 @@ class RouteService {
             ? _decodePolyline(geometry!['geometry'] as String)
             : null;
         if (coordinates != null && coordinates.length > 1) {
-          return coordinates
+          final points = coordinates
               .map((point) {
                 final pair = point as List<dynamic>;
                 return LatLng(
@@ -65,12 +122,19 @@ class RouteService {
                 );
               })
               .toList(growable: false);
+          final route = routes!.first as Map<String, dynamic>;
+          return RouteResult(
+            points: points,
+            distanceM: (route['distance'] as num?)?.toDouble() ?? _polylineDistance(points),
+            durationSeconds: (route['duration'] as num?)?.toDouble(),
+          );
         }
       }
     } catch (_) {
       // Offline/dead-zone fallback below.
     }
-    return [from, to];
+    final points = [from, to];
+    return RouteResult(points: points, distanceM: _polylineDistance(points));
   }
 
   void dispose() => _client.close();
@@ -104,5 +168,14 @@ class RouteService {
       points.add(<double>[longitude / 1e6, latitude / 1e6]);
     }
     return points;
+  }
+
+  double _polylineDistance(List<LatLng> points) {
+    const distance = Distance();
+    var total = 0.0;
+    for (var index = 1; index < points.length; index++) {
+      total += distance.as(LengthUnit.Meter, points[index - 1], points[index]);
+    }
+    return total;
   }
 }

@@ -1,7 +1,16 @@
 package com.example.ddf_app
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.offline.OfflineManager
+import org.maplibre.android.offline.OfflineRegion
+import org.maplibre.android.offline.OfflineRegionStatus
+import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -10,11 +19,113 @@ class MainActivity : FlutterActivity() {
     private val navigationChannel = "wastekmc/navigation"
     private val navigationRequestCode = 721
     private var navigationResult: MethodChannel.Result? = null
+    private var offlineRegion: OfflineRegion? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, navigationChannel)
             .setMethodCallHandler { call, result ->
+                if (call.method == "clearOfflineRoute") {
+                    offlineRegion?.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
+                        override fun onDelete() {
+                            Log.d("WKMC_NAV", "offline region deleted")
+                            offlineRegion = null
+                            result.success(null)
+                        }
+
+                        override fun onError(error: String) {
+                            Log.e("WKMC_NAV", "offline region delete failed: $error")
+                            offlineRegion = null
+                            result.success(null)
+                        }
+                    }) ?: result.success(null)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "prepareOfflineRoute") {
+                    val args = call.arguments as? Map<*, *>
+                    val minLat = (args?.get("minLat") as? Number)?.toDouble()
+                    val minLon = (args?.get("minLon") as? Number)?.toDouble()
+                    val maxLat = (args?.get("maxLat") as? Number)?.toDouble()
+                    val maxLon = (args?.get("maxLon") as? Number)?.toDouble()
+                    val styleUrl = args?.get("styleUrl") as? String
+                    if (listOf(minLat, minLon, maxLat, maxLon).any { it == null } || styleUrl.isNullOrBlank()) {
+                        result.error("INVALID_ARGUMENT", "Offline route bounds and style are required", null)
+                        return@setMethodCallHandler
+                    }
+                    val bounds = LatLngBounds.Builder()
+                        .include(LatLng(minLat!!, minLon!!))
+                        .include(LatLng(maxLat!!, maxLon!!))
+                        .build()
+                    val tileEstimate = estimateTileCount(bounds)
+                    Log.d("WKMC_NAV", "offline region requested: bbox=$bounds tiles=$tileEstimate zoom=12..16")
+                    if (tileEstimate > 2000) {
+                        Log.d("WKMC_NAV", "offline region skipped: estimated tiles $tileEstimate exceeds cap 2000")
+                        result.success(mapOf("status" to "skipped", "tiles" to tileEstimate))
+                        return@setMethodCallHandler
+                    }
+                    deleteOfflineRegion {
+                        val definition = OfflineTilePyramidRegionDefinition(styleUrl, bounds, 12.0, 16.0, 1f)
+                        OfflineManager.getInstance(this).createOfflineRegion(
+                            definition,
+                            "wastekmc-route".toByteArray(),
+                            object : OfflineManager.CreateOfflineRegionCallback {
+                                override fun onCreate(region: OfflineRegion) {
+                                    offlineRegion = region
+                                    region.setObserver(object : OfflineRegion.OfflineRegionObserver {
+                                        override fun onStatusChanged(status: OfflineRegionStatus) {
+                                            Log.d("WKMC_NAV", "offline region progress: ${status.completedTileCount}/${status.requiredResourceCount}")
+                                            if (status.isComplete) Log.d("WKMC_NAV", "offline region completed")
+                                        }
+
+                                        override fun onError(error: org.maplibre.android.offline.OfflineRegionError) {
+                                            Log.e("WKMC_NAV", "offline region failed: ${error.message}")
+                                        }
+
+                                        override fun mapboxTileCountLimitExceeded(limit: Long) {
+                                            Log.e("WKMC_NAV", "offline region failed: tile limit $limit")
+                                        }
+                                    })
+                                    region.setDownloadState(OfflineRegion.STATE_ACTIVE)
+                                    result.success(mapOf("status" to "requested", "tiles" to tileEstimate))
+                                }
+
+                                override fun onError(error: String) {
+                                    Log.e("WKMC_NAV", "offline region failed: $error")
+                                    result.success(mapOf("status" to "failed", "message" to error))
+                                }
+                            },
+                        )
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "launchGoogleMaps") {
+                    val args = call.arguments as? Map<*, *>
+                    val lat = (args?.get("lat") as? Number)?.toDouble()
+                    val lon = (args?.get("lon") as? Number)?.toDouble()
+                    if (lat == null || lon == null) {
+                        result.error("INVALID_ARGUMENT", "Latitude and longitude are required", null)
+                        return@setMethodCallHandler
+                    }
+                    Log.d("WKMC_NAV", "google maps launch requested")
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW).apply {
+                            data = Uri.parse("google.navigation:q=$lat,$lon&mode=d")
+                            setPackage("com.google.android.apps.maps")
+                        })
+                        Log.d("WKMC_NAV", "google maps app launched")
+                        result.success(mapOf("status" to "launched"))
+                    } catch (error: ActivityNotFoundException) {
+                        Log.d("WKMC_NAV", "google maps app not found, using web fallback")
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
+                            "https://www.google.com/maps/dir/?api=1&destination=$lat,$lon&travelmode=driving",
+                        )))
+                        result.success(mapOf("status" to "fallback"))
+                    } catch (error: Exception) {
+                        Log.e("WKMC_NAV", "google maps launch exception: ${error.message}", error)
+                        result.error("GOOGLE_MAPS_ERROR", error.message, null)
+                    }
+                    return@setMethodCallHandler
+                }
                 if (call.method != "startTurnByTurnNavigation") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -41,6 +152,40 @@ class MainActivity : FlutterActivity() {
                     result.error("ERROR", error.message ?: "Unable to open navigation", null)
                 }
             }
+    }
+
+    private fun deleteOfflineRegion(after: () -> Unit) {
+        val current = offlineRegion ?: run {
+            after()
+            return
+        }
+        current.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
+            override fun onDelete() {
+                offlineRegion = null
+                after()
+            }
+
+            override fun onError(error: String) {
+                Log.e("WKMC_NAV", "offline region delete failed: $error")
+                offlineRegion = null
+                after()
+            }
+        })
+    }
+
+    private fun estimateTileCount(bounds: LatLngBounds): Long {
+        fun x(lon: Double, zoom: Int): Double = (lon + 180.0) / 360.0 * (1L shl zoom)
+        fun y(lat: Double, zoom: Int): Double {
+            val sinLat = kotlin.math.sin(Math.toRadians(lat)).coerceIn(-0.9999, 0.9999)
+            return (0.5 - kotlin.math.ln((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * (1L shl zoom)
+        }
+        var total = 0L
+        for (zoom in 12..16) {
+            val width = (kotlin.math.floor(x(bounds.longitudeEast, zoom)) - kotlin.math.floor(x(bounds.longitudeWest, zoom)) + 1).toLong()
+            val height = (kotlin.math.floor(y(bounds.latitudeSouth, zoom)) - kotlin.math.floor(y(bounds.latitudeNorth, zoom)) + 1).toLong()
+            total += width.coerceAtLeast(0) * height.coerceAtLeast(0)
+        }
+        return total
     }
 
     @Deprecated("Use Activity Result APIs in new code")

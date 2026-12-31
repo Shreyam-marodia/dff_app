@@ -50,6 +50,37 @@ void main() {
     expect(result.reason, contains('from stop'));
   });
 
+  test('GPS accuracy can bring a just-outside reading inside the radius', () {
+    const uncertainGps = GpsPosition(
+      lat: 12.34045,
+      lon: 56.78,
+      accuracyM: 50,
+      isMocked: false,
+    );
+    final result = evaluateReadingReadiness(
+      bleConnected: true,
+      gps: uncertainGps,
+      stop: stop,
+    );
+    expect(result.isReady, isTrue);
+  });
+
+  test('GPS accuracy above 50 m is rejected', () {
+    const weakGps = GpsPosition(
+      lat: 12.34,
+      lon: 56.78,
+      accuracyM: 50.1,
+      isMocked: false,
+    );
+    final result = evaluateReadingReadiness(
+      bleConnected: true,
+      gps: weakGps,
+      stop: stop,
+    );
+    expect(result.isReady, isFalse);
+    expect(result.reason, contains('GPS too weak'));
+  });
+
   test('reading is disabled for a completed stop', () {
     const completed = StopEntry(
       stopId: 'stop-1',

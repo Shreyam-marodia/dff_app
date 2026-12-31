@@ -6,7 +6,12 @@ from uuid import uuid4
 import asyncpg
 
 from .models import ReadingPayload, StopListPayload
-from .validation import RejectedPayload, haversine_distance_m, timestamp_date
+from .validation import (
+    RejectedPayload,
+    geofence_accepts,
+    haversine_distance_m,
+    timestamp_date,
+)
 
 
 class Database:
@@ -303,9 +308,15 @@ class Database:
                     float(stop["lon"]),
                 )
                 radius_m = float(stop["radius_m"])
-                if distance_m > radius_m:
+                accuracy_m = float(payload.gps_accuracy_m)
+                if accuracy_m > 50.0:
+                    raise RejectedPayload(
+                        "GPS too weak, wait for a better fix."
+                    )
+                if not geofence_accepts(distance_m, accuracy_m, radius_m):
                     raise RejectedPayload(
                         f"GPS reading is {distance_m:.1f} m from stop; "
+                        f"accuracy is {accuracy_m:.1f} m; "
                         f"radius is {radius_m:.1f} m"
                     )
 
