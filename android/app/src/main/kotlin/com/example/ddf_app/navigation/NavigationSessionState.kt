@@ -1,5 +1,8 @@
 package com.example.ddf_app.navigation
 
+import com.google.gson.JsonElement
+import com.google.gson.JsonNull
+import com.google.gson.JsonPrimitive
 import org.maplibre.navigation.core.models.DirectionsRoute
 
 data class NavigationRouteSummary(
@@ -8,6 +11,15 @@ data class NavigationRouteSummary(
 )
 
 object NavigationSessionState {
+    fun safeLayerProperty(value: Any?): String = when (value) {
+        null -> "null"
+        is JsonNull -> "null"
+        is JsonPrimitive -> if (value.isString) value.asString else value.toString()
+        is JsonElement -> value.toString()
+        is Number, is Boolean, is String -> value.toString()
+        else -> value.toString()
+    }
+
     fun routeCallOrder(): List<String> = listOf(
         "session route set",
         "library route call",

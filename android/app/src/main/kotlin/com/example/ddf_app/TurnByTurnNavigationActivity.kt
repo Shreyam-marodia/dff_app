@@ -125,11 +125,17 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var progressListenerAdded = false
     private var progressListenerAddCount = 0
     private var progressListenerRemoveCount = 0
+    private var firstLocationDiagnosticLogged = false
     private var routeRequestCancelledByUser = false
     private val progressChangeListener = ProgressChangeListener { location, progress ->
         mainHandler.post {
             navigationStarted = true
             navigationStartRequested = false
+            if (!firstLocationDiagnosticLogged) {
+                firstLocationDiagnosticLogged = true
+                Log.d(TAG, "route source feature count checkpoint: first location update")
+                navigationView?.let { logNavigationLayers(it, "first location update") }
+            }
             updateProgressCard(
                 location.speedMetersPerSeconds?.toDouble() ?: Double.NaN,
                 progress.distanceRemaining,
@@ -534,6 +540,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .build()
             val optionSummary = NavigationSessionState.summary(route)
             Log.d(TAG, "session route set (options): steps=${optionSummary.stepCount} pointCount=${optionSummary.pointCount}")
+            logRouteShape("decoded/options", route)
             drawRouteFromOptions(view, route)
             Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
@@ -544,6 +551,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             if (sessionRoute != null) {
                 val summary = NavigationSessionState.summary(sessionRoute)
                 Log.d(TAG, "session route set: steps=${summary.stepCount} pointCount=${summary.pointCount}")
+                logRouteShape("library session", sessionRoute)
                 logNavigationLayers(view, "session route set")
                 confirmRouteDrawn(view, "session route set")
             } else {
@@ -666,35 +674,59 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     )
 
     private fun logNavigationLayers(view: NavigationView, stage: String): RouteLayerState {
-        val map = view.retrieveNavigationmapLibreMap()?.retrieveMap()
-            ?: return RouteLayerState(false, 0, 0)
-        val style = map.style ?: return RouteLayerState(false, 0, 0)
-        val layerIds = style.layers.map { it.id }
-        val relevant = layerIds.filter { id ->
-            id.contains("route", ignoreCase = true) ||
-                id.contains("offline", ignoreCase = true) ||
-                id.contains("label", ignoreCase = true) ||
-                id == ROUTE_SOURCE_ID || id == ROUTE_LAYER_ID
+        return try {
+            val map = view.retrieveNavigationmapLibreMap()?.retrieveMap()
+                ?: return RouteLayerState(false, 0, 0)
+            val style = map.style ?: return RouteLayerState(false, 0, 0)
+            val layerIds = style.layers.map { it.id }
+            val relevant = layerIds.filter { id ->
+                id.contains("route", ignoreCase = true) ||
+                    id.contains("offline", ignoreCase = true) ||
+                    id.contains("label", ignoreCase = true) ||
+                    id == ROUTE_SOURCE_ID || id == ROUTE_LAYER_ID
+            }
+            val routeLayer = style.getLayer(ROUTE_LAYER_ID)
+            val routeLine = routeLayer as? LineLayer
+            val visibilityValue = readLayerProperty("visibility") { routeLine?.visibility?.value }
+            val visible = visibilityValue == "visible"
+            val opacity = readLayerProperty("opacity") { routeLine?.lineOpacity?.value }
+            val width = readLayerProperty("width") { routeLine?.lineWidth?.value }
+            val routeIndex = style.layers.indexOfFirst { it.id == ROUTE_LAYER_ID }
+            val featureCount = try {
+                style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+                    ?.querySourceFeatures(Expression.literal(true))?.size ?: 0
+            } catch (error: Throwable) {
+                Log.e(TAG, "layer property unreadable: route source feature count: ${error.message}", error)
+                0
+            }
+            val pointCount = pendingRoute?.let { NavigationSessionState.encodedPolylinePointCount(it.geometry) } ?: 0
+            Log.d(TAG, "navigation layers after $stage: relevant=$relevant allCount=${layerIds.size}")
+            Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible visibilityValue=$visibilityValue opacity=$opacity width=$width zOrder=$routeIndex featureCount=$featureCount")
+            Log.d(TAG, "navigation camera pitch=${map.cameraPosition.tilt}")
+            if (routeLine != null && visible && featureCount > 0) {
+                Log.d(TAG, "route drawn in navigation view")
+            }
+            RouteLayerState(visible, featureCount, pointCount)
+        } catch (error: Throwable) {
+            Log.e(TAG, "layer property unreadable: diagnostic: ${error.message}", error)
+            RouteLayerState(false, 0, 0)
         }
-        val routeLayer = style.getLayer(ROUTE_LAYER_ID)
-        val routeLine = routeLayer as? LineLayer
-        val visibilityValue = routeLine?.visibility?.value
-        val visible = visibilityValue == "visible"
-        val opacity = routeLine?.lineOpacity?.value
-        val width = routeLine?.lineWidth?.value
-        val routeIndex = style.layers.indexOfFirst { it.id == ROUTE_LAYER_ID }
-        val featureCount = runCatching {
-            style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
-                ?.querySourceFeatures(Expression.literal(true))?.size ?: 0
-        }.getOrDefault(0)
-        val pointCount = pendingRoute?.let { NavigationSessionState.encodedPolylinePointCount(it.geometry) } ?: 0
-        Log.d(TAG, "navigation layers after $stage: relevant=$relevant allCount=${layerIds.size}")
-        Log.d(TAG, "route layer=$ROUTE_LAYER_ID source=$ROUTE_SOURCE_ID shield=$ROUTE_SHIELD_LAYER_ID waypointSource=$WAYPOINT_SOURCE_ID waypointLayer=$WAYPOINT_LAYER_ID visible=$visible visibilityValue=$visibilityValue opacity=$opacity width=$width zOrder=$routeIndex featureCount=$featureCount")
-        Log.d(TAG, "navigation camera pitch=${map.cameraPosition.tilt}")
-        if (routeLine != null && visible && featureCount > 0) {
-            Log.d(TAG, "route drawn in navigation view")
+    }
+
+    private fun readLayerProperty(name: String, read: () -> Any?): String = try {
+        NavigationSessionState.safeLayerProperty(read())
+    } catch (error: Throwable) {
+        Log.e(TAG, "layer property unreadable: $name: ${error.message}", error)
+        "unreadable"
+    }
+
+    private fun logRouteShape(label: String, route: org.maplibre.navigation.core.models.DirectionsRoute?) {
+        if (route == null) {
+            Log.d(TAG, "route object $label: missing")
+            return
         }
-        return RouteLayerState(visible, featureCount, pointCount)
+        val pointCount = NavigationSessionState.encodedPolylinePointCount(route.geometry)
+        Log.d(TAG, "route object $label: geometryPointCount=$pointCount legs=${route.legs.size} geometryNonEmpty=${route.geometry.isNotBlank()} profile=${route.routeOptions?.profile ?: "null"}")
     }
 
     private fun routeKeyForRoute(stopId: String, route: org.maplibre.navigation.core.models.DirectionsRoute): String {
@@ -708,6 +740,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         if (!progressListenerAdded) return
         navigationView?.retrieveMapLibreNavigation()?.removeProgressChangeListener(progressChangeListener)
         progressListenerAdded = false
+        firstLocationDiagnosticLogged = false
         progressListenerRemoveCount++
         Log.d(TAG, "progress listener removed: count=$progressListenerRemoveCount source=$source")
     }

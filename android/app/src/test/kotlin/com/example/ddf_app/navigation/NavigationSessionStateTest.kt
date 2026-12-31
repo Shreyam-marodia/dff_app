@@ -4,8 +4,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.google.gson.JsonArray
+import com.google.gson.JsonPrimitive
 
 class NavigationSessionStateTest {
+    @Test fun safeLayerPropertyHandlesNumbersNullArraysAndStrings() {
+        assertEquals("1.5", NavigationSessionState.safeLayerProperty(JsonPrimitive(1.5)))
+        assertEquals("null", NavigationSessionState.safeLayerProperty(null))
+        assertEquals("[1,2]", NavigationSessionState.safeLayerProperty(JsonArray().apply {
+            add(1)
+            add(2)
+        }))
+        assertEquals("visible", NavigationSessionState.safeLayerProperty(JsonPrimitive("visible")))
+    }
+
     @Test fun sessionSummaryUsesDecodedRoutePointCount() {
         val encoded = "????????????"
         assertEquals(6, NavigationSessionState.encodedPolylinePointCount(encoded))
