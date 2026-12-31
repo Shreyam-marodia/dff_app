@@ -36,6 +36,7 @@ dependencies:
   geolocator: ^13.0.0          # Fetches native Android GPS coordinates
   connectivity_plus: ^6.0.3    # Detects Wi-Fi/Cellular state changes
   http: ^1.2.0                 # HTTPS API requests
+  crypto: ^3.0.6
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.

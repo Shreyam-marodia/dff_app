@@ -78,8 +78,12 @@ logs in with a truck account, and sends them to the backend over HTTPS.
 - The selected route is prefetched into a bounded MapLibre offline region with
   1 km route padding, zoom levels 14–18, and a 2,000-tile cap. The actual tile
   count is logged before download; regions above the cap are skipped. The old
-  region is removed when the route changes, the stop is completed, or the
-  screen closes.
+  region is removed only when its stop/geometry key changes or the stop is
+  completed. The key is `stop_id` plus the SHA-256 hash of the route geometry;
+  matching keys reuse the existing region, including while it downloads.
+- Native navigation shows floating ETA, remaining-distance, and speed bubbles
+  above the bottom inset. They remain `--` until real navigation progress is
+  received.
 - Native Android turn-by-turn navigation is launched through the
   `wastekmc/navigation` MethodChannel. It uses the same Valhalla base URL,
   MapLibre Navigation 5.0.1, voice guidance, and off-route detection.
@@ -290,7 +294,10 @@ flutter build apk --debug ^
 The app:
 
 1. Logs in and stores the custom account session.
-2. Refreshes an expired token or retries after a 401.
+2. Restores encrypted session tokens at startup. Only an explicit 401/403 from
+   refresh signs the driver out; network errors, timeouts, 5xx responses, and
+   secure-storage read failures keep the session, cached stops, and queued
+   readings while refresh retries use bounded backoff.
 3. Fetches today's stops from `GET /api/stops` and keeps the last list in SQLite.
 4. Lets the driver browse the route and queue status without BLE.
 5. Connects to the truck over BLE when live telemetry is needed.

@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
+import '../session_restorer.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -19,6 +20,31 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _isLoggingIn = false;
   String? _error;
+  bool _restoringSession = true;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.sessionStatus.addListener(_sessionChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sessionChanged());
+  }
+
+  void _sessionChanged() {
+    if (!mounted) return;
+    final status = widget.controller.sessionStatus.value;
+    if (status == SessionRestoreStatus.restored) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => HomeScreen(controller: widget.controller)),
+      );
+      return;
+    }
+    setState(() {
+      _restoringSession = status == SessionRestoreStatus.temporaryFailure;
+      if (status == SessionRestoreStatus.reauthRequired) {
+        _error = 'Your session expired. Please sign in again.';
+      }
+    });
+  }
 
   Future<void> _login() async {
     setState(() {
@@ -45,6 +71,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    widget.controller.sessionStatus.removeListener(_sessionChanged);
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -62,6 +89,19 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Image.asset('icon.png', width: 96, height: 96),
             ),
             const SizedBox(height: 24),
+            if (_restoringSession)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      SizedBox(width: 20, height: 20, child: CircularProgressIndicator()),
+                      SizedBox(width: 12),
+                      Expanded(child: Text('Restoring your session…')),
+                    ],
+                  ),
+                ),
+              ),
             Text(
               'Driver sign in',
               style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -99,7 +139,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
             const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: _isLoggingIn ? null : _login,
+              onPressed: _isLoggingIn || _restoringSession ? null : _login,
               icon: _isLoggingIn
                   ? const SizedBox(
                       width: 18,

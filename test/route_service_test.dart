@@ -27,6 +27,16 @@ class _Client extends http.BaseClient {
 }
 
 void main() {
+  test('region key includes stop id and SHA-256 geometry hash', () {
+    const geometry = [LatLng(22.5726, 88.3639), LatLng(22.574, 88.365)];
+    expect(offlineRegionKey('stop-1', geometry), offlineRegionKey('stop-1', geometry));
+    expect(offlineRegionKey('stop-1', geometry), isNot(offlineRegionKey('stop-2', geometry)));
+    expect(
+      offlineRegionKey('stop-1', geometry),
+      isNot(offlineRegionKey('stop-1', [...geometry, const LatLng(22.575, 88.366)])),
+    );
+  });
+
   test('lookahead uses fallback, normal speed, and clamps', () {
     expect(lookaheadMetersForSpeed(3 / 3.6), 300);
     expect(lookaheadMetersForSpeed(10 / 3.6), 300);

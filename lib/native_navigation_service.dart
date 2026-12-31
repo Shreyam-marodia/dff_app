@@ -104,6 +104,7 @@ extension GoogleMapsNavigation on NativeNavigationService {
   Future<void> prepareOfflineRoute({
     required RouteBounds bounds,
     required String styleUrl,
+    required String regionKey,
   }) async {
     await _channel.invokeMethod<Object?>('prepareOfflineRoute', {
       'minLat': bounds.minLat,
@@ -111,6 +112,7 @@ extension GoogleMapsNavigation on NativeNavigationService {
       'maxLat': bounds.maxLat,
       'maxLon': bounds.maxLon,
       'styleUrl': styleUrl,
+      'regionKey': regionKey,
     });
   }
 

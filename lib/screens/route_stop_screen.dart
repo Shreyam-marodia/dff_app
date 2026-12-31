@@ -74,14 +74,14 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
     final gps = widget.controller.gpsPosition.value;
     if (stop == null || gps == null || _loadingRoute) return;
     setState(() => _loadingRoute = true);
-    final routeKey = '${stop.stopId}:${gps.lat.toStringAsFixed(6)},${gps.lon.toStringAsFixed(6)}';
-    if (_offlineRouteKey != null && _offlineRouteKey != routeKey) {
-      await _nativeNavigationService.clearOfflineRoute(reason: 'route changed');
-    }
     final routeResult = await _routeService.routeWithMetadata(
       from: LatLng(gps.lat, gps.lon),
       to: LatLng(stop.lat, stop.lon),
     );
+    final routeKey = offlineRegionKey(stop.stopId, routeResult.points);
+    if (_offlineRouteKey != null && _offlineRouteKey != routeKey) {
+      await _nativeNavigationService.clearOfflineRoute(reason: 'route changed');
+    }
     if (!mounted) return;
     setState(() {
       _routeResult = routeResult;
@@ -103,6 +103,7 @@ class _RouteStopScreenState extends State<RouteStopScreen> {
       await _nativeNavigationService.prepareOfflineRoute(
         bounds: bounds,
         styleUrl: 'https://tiles.openfreemap.org/styles/liberty',
+        regionKey: routeKey,
       );
     } catch (_) {
       // Flutter map remains usable if native offline caching is unavailable.

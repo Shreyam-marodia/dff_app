@@ -17,6 +17,25 @@ class UnauthorizedException implements Exception {
   String toString() => message;
 }
 
+class RefreshRejectedException implements Exception {
+  const RefreshRejectedException(this.message, this.statusCode);
+
+  final String message;
+  final int statusCode;
+
+  @override
+  String toString() => message;
+}
+
+class ForbiddenException implements Exception {
+  const ForbiddenException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class ValidationException implements Exception {
   const ValidationException(this.message);
 
@@ -64,11 +83,17 @@ class ApiClient {
   }
 
   Future<AuthSession> refresh(String refreshToken) async {
-    final response = await _post(
-      '/api/auth/refresh',
-      body: {'refresh_token': refreshToken},
-    );
-    return AuthSession.fromJson(response);
+    try {
+      final response = await _post(
+        '/api/auth/refresh',
+        body: {'refresh_token': refreshToken},
+      );
+      return AuthSession.fromJson(response);
+    } on UnauthorizedException catch (error) {
+      throw RefreshRejectedException(error.message, 401);
+    } on ForbiddenException catch (error) {
+      throw RefreshRejectedException(error.message, 403);
+    }
   }
 
   Future<void> postReading(AuthSession session, ReadingPayload payload) async {
@@ -144,6 +169,9 @@ class ApiClient {
         : 'HTTP ${response.statusCode}';
     if (response.statusCode == 401) {
       throw UnauthorizedException(message);
+    }
+    if (response.statusCode == 403) {
+      throw ForbiddenException(message);
     }
     if (response.statusCode >= 400 && response.statusCode < 500) {
       throw ValidationException(message);

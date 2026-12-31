@@ -13,6 +13,7 @@ import 'reading_builder.dart';
 import 'reading_readiness.dart';
 import 'reading_queue.dart';
 import 'stop_list.dart';
+import 'session_restorer.dart';
 
 class WasteKmcAppController {
   WasteKmcAppController({
@@ -48,13 +49,33 @@ class WasteKmcAppController {
   final ValueNotifier<String?> bleError = ValueNotifier(null);
   final ValueNotifier<String?> readingError = ValueNotifier(null);
   final ValueNotifier<bool> isTakingReading = ValueNotifier(false);
+  final ValueNotifier<SessionRestoreStatus> sessionStatus =
+      ValueNotifier(SessionRestoreStatus.signedOut);
+  final ValueNotifier<String?> sessionNotice = ValueNotifier(null);
 
   Timer? _retryTimer;
+  Timer? _sessionRetryTimer;
+  final SessionRetryPolicy _sessionRetryPolicy = SessionRetryPolicy();
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   Future<void> start() async {
-    if (await authStore.load() != null) {
+    final restored = await SessionRestorer(
+      authStore: authStore,
+      apiClient: _apiClient,
+      log: debugPrint,
+    ).restore();
+    sessionStatus.value = restored.status;
+    if (restored.status == SessionRestoreStatus.temporaryFailure) {
+      sessionNotice.value = restored.reason;
+      _scheduleSessionRetry();
+    }
+    if (restored.session != null) {
       await _syncPendingSafely();
+      try {
+        await startStopList();
+      } catch (error) {
+        debugPrint('cached stop restore failed: $error');
+      }
     }
     _retryTimer?.cancel();
     _retryTimer = Timer.periodic(
@@ -79,8 +100,33 @@ class WasteKmcAppController {
   Future<void> login(String username, String password) async {
     final session = await _apiClient.login(username, password);
     await authStore.save(session);
+    sessionStatus.value = SessionRestoreStatus.restored;
+    sessionNotice.value = null;
     await startStopList();
     await httpQueueSync.syncPending();
+  }
+
+  void _scheduleSessionRetry() {
+    _sessionRetryTimer?.cancel();
+    final delay = _sessionRetryPolicy.nextDelay();
+    if (delay == null) {
+      sessionNotice.value = 'Server unavailable, your session is kept';
+      return;
+    }
+    _sessionRetryTimer = Timer(delay, () async {
+      final restored = await SessionRestorer(
+        authStore: authStore,
+        apiClient: _apiClient,
+        log: debugPrint,
+      ).restore();
+      sessionStatus.value = restored.status;
+      if (restored.status == SessionRestoreStatus.temporaryFailure) {
+        sessionNotice.value = restored.reason;
+        _scheduleSessionRetry();
+      } else if (restored.status == SessionRestoreStatus.restored) {
+        sessionNotice.value = null;
+      }
+    });
   }
 
   Future<void> startStopList() async {
@@ -177,5 +223,8 @@ class WasteKmcAppController {
     bleError.dispose();
     readingError.dispose();
     isTakingReading.dispose();
+    sessionStatus.dispose();
+    sessionNotice.dispose();
+    _sessionRetryTimer?.cancel();
   }
 }

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -93,6 +94,9 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var preparingProgress: ProgressBar? = null
     private var controlPanel: LinearLayout? = null
     private var preparationTitle: TextView? = null
+    private var etaValue: TextView? = null
+    private var distanceValue: TextView? = null
+    private var speedValue: TextView? = null
     private var stopId = ""
     private var originLat = Double.NaN
     private var originLon = Double.NaN
@@ -103,6 +107,18 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     private var destroyed = false
     private var routeLoading = false
     private var navigationStarted = false
+    private var navigationStartRequested = false
+    private val progressChangeListener = ProgressChangeListener { location, progress ->
+        mainHandler.post {
+            navigationStarted = true
+            navigationStartRequested = false
+            updateProgressCard(
+                location.speedMetersPerSeconds?.toDouble() ?: Double.NaN,
+                progress.distanceRemaining,
+                progress.durationRemaining,
+            )
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.d(TAG, "onCreate: initializing MapLibre")
@@ -282,6 +298,15 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             setTextColor(Color.DKGRAY)
             setPadding(20, 14, 20, 14)
         }
+        val bubbleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            addView(bubble("--", "ETA").also { etaValue = it })
+            addView(bubble("--", "Distance").also { distanceValue = it })
+            addView(bubble("--", "Speed").also { speedValue = it })
+        }
+        bubbleRow.tag = "navigation_bubbles"
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -291,6 +316,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
             addView(statusText)
             addView(preparingProgress)
             addView(routeCard)
+            addView(bubbleRow)
             addView(Button(context).apply {
                 tag = "cancel"
                 text = "Cancel"
@@ -305,6 +331,20 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         controlPanel = panel
         root.addView(panel, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         updateNavigationStatus()
+    }
+
+    private fun bubble(value: String, label: String): TextView = TextView(this).apply {
+        text = "$value\n$label"
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(Color.BLACK)
+        background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = 28f
+            setStroke(1, Color.LTGRAY)
+        }
+        setPadding(18, 12, 18, 12)
+        (layoutParams as? LinearLayout.LayoutParams)?.setMargins(4, 4, 4, 4)
     }
 
     private fun updateNavigationStatus() {
@@ -350,14 +390,14 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
     }
 
     private fun maybeStartNavigation() {
-        if (navigationStarted) return
+        if (navigationStarted || navigationStartRequested) return
         val view = navigationView ?: return
         val route = pendingRoute ?: return
         if (!readinessCallbackReceived || !styleLoaded) {
             updateNavigationStatus()
             return
         }
-        navigationStarted = true
+        navigationStartRequested = true
         statusText?.text = "Ready"
         Log.d(TAG, "navigation start requested")
         startNavigation(view, route)
@@ -419,6 +459,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                     styleLoaded = true
                     styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
                     Log.d(TAG, "style set (day/night): $styleUrl")
+                    if (navigationStarted) pendingRoute?.let { addRouteLine(view, it) }
                     updateNavigationStatus()
                 } catch (error: Exception) {
                     Log.e(TAG, "style load exception: ${error.message}", error)
@@ -453,39 +494,35 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 .darkThemeResId(R.style.WkmcNavigationViewDark)
                 .navigationOptions(MapLibreNavigationOptions())
                 .navigationListener(this)
-                .progressChangeListener(ProgressChangeListener { location, progress ->
-                    mainHandler.post {
-                        updateProgressCard(
-                            location.speedMetersPerSeconds?.toDouble() ?: originSpeedMps,
-                            progress.distanceRemaining,
-                            progress.durationRemaining,
-                        )
-                    }
-                })
+                .progressChangeListener(progressChangeListener)
                 .locationEngine(GoogleLocationEngine(this, Looper.getMainLooper()))
                 .build()
             Log.d(TAG, "navigation view start requested with style URL: $styleUrl")
             Log.d(TAG, "starting turn-by-turn navigation")
+            addRouteLine(view, route)
             view.startNavigation(options)
             Log.d(TAG, "navigation started")
-            updateProgressCard(route.distance, route.duration, originSpeedMps)
         } catch (error: Exception) {
             Log.e(TAG, "navigation start exception: ${error.message}", error)
             finishWithError(ValhallaRouteErrorCode.NOT_READY, error.message ?: "Navigation start failed")
         }
     }
 
-    private fun updateProgressCard(speedMps: Double, distanceMeters: Double, durationSeconds: Double) {
+    private fun showNavigationBubbleShell() {
         statusText?.text = "Navigating"
-        routeCard?.text = "${NavigationCardFormatter.distanceKm(distanceMeters)} remaining\n" +
-            "ETA ${NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds)}  • " +
-            "${NavigationCardFormatter.durationMinutes(durationSeconds)}  • " +
-            NavigationCardFormatter.speedKmh(speedMps)
+        etaValue?.text = "--\nETA"
+        distanceValue?.text = "--\nDistance"
+        speedValue?.text = "--\nSpeed"
+        preparingProgress?.visibility = View.GONE
+        routeCard?.visibility = View.GONE
+        controlPanel?.findViewWithTag<View>("navigation_bubbles")?.visibility = View.VISIBLE
+        controlPanel?.findViewWithTag<Button>("cancel")?.apply {
+            text = "End"
+            visibility = View.VISIBLE
+        }
         controlPanel?.let { panel ->
             panel.gravity = Gravity.BOTTOM
             panel.setPadding(24, 16, 24, bottomSystemInset + 16)
-            preparingProgress?.visibility = View.GONE
-            panel.findViewWithTag<Button>("cancel")?.visibility = View.GONE
             val params = panel.layoutParams as? FrameLayout.LayoutParams
             params?.apply {
                 width = -1
@@ -495,6 +532,64 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
                 panel.layoutParams = this
             }
         }
+    }
+
+    private fun updateProgressCard(speedMps: Double, distanceMeters: Double, durationSeconds: Double) {
+        showNavigationBubbleShell()
+        etaValue?.text = "${NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds)}\nETA"
+        distanceValue?.text = "${NavigationCardFormatter.distanceKm(distanceMeters)}\nDistance"
+        speedValue?.text = if (speedMps.isNaN()) "--\nSpeed" else "${NavigationCardFormatter.speedKmh(speedMps)}\nSpeed"
+        routeCard?.text = "${NavigationCardFormatter.distanceKm(distanceMeters)} remaining\n" +
+            "ETA ${NavigationCardFormatter.etaClock(System.currentTimeMillis(), durationSeconds)}  • " +
+            "${NavigationCardFormatter.durationMinutes(durationSeconds)}  • " +
+            NavigationCardFormatter.speedKmh(speedMps)
+        controlPanel?.let { panel ->
+            panel.gravity = Gravity.BOTTOM
+            panel.setPadding(24, 16, 24, bottomSystemInset + 16)
+            preparingProgress?.visibility = View.GONE
+            panel.findViewWithTag<Button>("cancel")?.apply {
+                text = "End"
+                visibility = View.VISIBLE
+            }
+            panel.findViewWithTag<View>("navigation_bubbles")?.visibility = View.VISIBLE
+            routeCard?.visibility = View.GONE
+            val params = panel.layoutParams as? FrameLayout.LayoutParams
+            params?.apply {
+                width = -1
+                height = -2
+                gravity = Gravity.BOTTOM
+                setMargins(16, 0, 16, 24)
+                panel.layoutParams = this
+            }
+        }
+    }
+
+    private fun addRouteLine(
+        view: NavigationView,
+        route: org.maplibre.navigation.core.models.DirectionsRoute,
+    ) {
+        if (route.geometry.isBlank()) {
+            Log.e(TAG, "route line missing")
+            return
+        }
+        view.drawRoute(route)
+        Log.d(TAG, "route line added: pointCount=${countEncodedPolylinePoints(route.geometry)}")
+    }
+
+    private fun countEncodedPolylinePoints(encoded: String): Int {
+        var index = 0
+        var points = 0
+        while (index < encoded.length) {
+            repeat(2) {
+                var byte: Int
+                do {
+                    if (index >= encoded.length) return points
+                    byte = encoded[index++].code - 63
+                } while (byte >= 0x20)
+            }
+            points++
+        }
+        return points
     }
 
     private fun hasLocationPermission(): Boolean =
@@ -555,6 +650,7 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         failureMessage = null
         finished = false
         navigationStarted = false
+        navigationStartRequested = false
         styleLoaded = false
         styleTimeoutRunnable?.let(mainHandler::removeCallbacks)
         scheduleStartupTimeout()
@@ -602,7 +698,13 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         finishOnce(hashMapOf("status" to "success", "code" to "COMPLETED"))
     }
 
-    override fun onNavigationRunning() = Unit
+    override fun onNavigationRunning() {
+        navigationStarted = true
+        navigationStartRequested = false
+        Log.d(TAG, "navigation session running")
+        showNavigationBubbleShell()
+        updateNavigationStatus()
+    }
 
     @Deprecated("Use OnBackInvokedDispatcher in new code")
     override fun onBackPressed() {
@@ -626,6 +728,8 @@ class TurnByTurnNavigationActivity : AppCompatActivity(), NavigationListener, On
         startupTimeoutRunnable?.let(mainHandler::removeCallbacks)
         routeClient.cancel()
         routeFuture?.cancel(true)
+        navigationView?.stopNavigation()
+        Log.d(TAG, "progress listener removed")
         if (navigationViewCreated) navigationView?.onDestroy()
         navigationViewCreated = false
         executor.shutdownNow()

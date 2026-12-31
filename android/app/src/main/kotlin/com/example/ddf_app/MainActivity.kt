@@ -22,6 +22,8 @@ class MainActivity : FlutterActivity() {
     private val navigationRequestCode = 721
     private var navigationResult: MethodChannel.Result? = null
     private var offlineRegion: OfflineRegion? = null
+    private var offlineRegionKey: String? = null
+    private var offlinePendingKey: String? = null
     private val offlineHandler = Handler(Looper.getMainLooper())
     private var offlineLastProgressAt = 0L
     private var offlineLastLoggedAt = 0L
@@ -40,12 +42,16 @@ class MainActivity : FlutterActivity() {
                         override fun onDelete() {
                             Log.d("WKMC_NAV", "offline region deleted: reason=$reason")
                             offlineRegion = null
+                            offlineRegionKey = null
+                            offlinePendingKey = null
                             result.success(null)
                         }
 
                         override fun onError(error: String) {
                             Log.e("WKMC_NAV", "offline region delete failed: reason=$reason error=$error")
                             offlineRegion = null
+                            offlineRegionKey = null
+                            offlinePendingKey = null
                             result.success(null)
                         }
                     }) ?: result.success(null)
@@ -58,7 +64,8 @@ class MainActivity : FlutterActivity() {
                     val maxLat = (args?.get("maxLat") as? Number)?.toDouble()
                     val maxLon = (args?.get("maxLon") as? Number)?.toDouble()
                     val styleUrl = args?.get("styleUrl") as? String
-                    if (listOf(minLat, minLon, maxLat, maxLon).any { it == null } || styleUrl.isNullOrBlank()) {
+                    val regionKey = args?.get("regionKey") as? String
+                    if (listOf(minLat, minLon, maxLat, maxLon).any { it == null } || styleUrl.isNullOrBlank() || regionKey.isNullOrBlank()) {
                         result.error("INVALID_ARGUMENT", "Offline route bounds and style are required", null)
                         return@setMethodCallHandler
                     }
@@ -66,6 +73,16 @@ class MainActivity : FlutterActivity() {
                         .include(LatLng(minLat!!, minLon!!))
                         .include(LatLng(maxLat!!, maxLon!!))
                         .build()
+                    if (offlineRegionKey == regionKey && offlineRegion != null || offlinePendingKey == regionKey) {
+                        Log.d("WKMC_NAV", "offline region reused: key=$regionKey")
+                        result.success(mapOf("status" to "reused"))
+                        return@setMethodCallHandler
+                    }
+                    if (offlinePendingKey != null) {
+                        Log.d("WKMC_NAV", "offline region request deferred: another key is downloading")
+                        result.success(mapOf("status" to "pending"))
+                        return@setMethodCallHandler
+                    }
                     val tileEstimate = estimateTileCount(bounds)
                     Log.d("WKMC_NAV", "offline region requested: bbox=$bounds tiles=$tileEstimate zoom=14..18")
                     if (tileEstimate > 2000) {
@@ -75,6 +92,7 @@ class MainActivity : FlutterActivity() {
                     }
                     deleteOfflineRegion(reason = "route changed") {
                         offlineStallRetries = 0
+                        offlinePendingKey = regionKey
                         val definition = OfflineTilePyramidRegionDefinition(styleUrl, bounds, 14.0, 18.0, 1f)
                         OfflineManager.getInstance(this).createOfflineRegion(
                             definition,
@@ -82,6 +100,8 @@ class MainActivity : FlutterActivity() {
                             object : OfflineManager.CreateOfflineRegionCallback {
                                 override fun onCreate(region: OfflineRegion) {
                                     offlineRegion = region
+                                    offlineRegionKey = regionKey
+                                    offlinePendingKey = null
                                     offlineLastProgressAt = System.currentTimeMillis()
                                     offlineLastLoggedAt = 0L
                                     offlineLastCompletedResources = -1L
@@ -138,6 +158,7 @@ class MainActivity : FlutterActivity() {
                                 }
 
                                 override fun onError(error: String) {
+                                    offlinePendingKey = null
                                     offlineStallCheck?.let(offlineHandler::removeCallbacks)
                                     Log.e("WKMC_NAV", "offline region failed: $error")
                                     result.success(mapOf("status" to "failed", "message" to error))

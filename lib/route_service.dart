@@ -3,6 +3,15 @@ import 'dart:math';
 
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
+import 'package:crypto/crypto.dart';
+
+String offlineRegionKey(String stopId, List<LatLng> geometry) {
+  final geometryString = geometry
+      .map((point) => '${point.latitude.toStringAsFixed(7)},${point.longitude.toStringAsFixed(7)}')
+      .join(';');
+  final digest = sha256.convert(geometryString.codeUnits);
+  return '$stopId:${digest.toString()}';
+}
 
 double lookaheadMetersForSpeed(double speedMps) {
   final speed = speedMps < 0.8333333333 ? 10 / 3.6 : speedMps;

@@ -87,8 +87,10 @@ class HttpsStopSync {
       final refreshed = await _apiClient.refresh(current.refreshToken);
       await _authStore.save(refreshed);
       return refreshed;
-    } catch (_) {
+    } on RefreshRejectedException {
       await _authStore.clear();
+      rethrow;
+    } catch (_) {
       rethrow;
     }
   }
