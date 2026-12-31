@@ -29,6 +29,17 @@ class ValhallaRouteClientTest {
     }
 
     @Test
+    fun navigationRouteSummaryMatchesDecodedLegStepAndGeometryCounts() {
+        val route = ValhallaRouteParser().parse(fixture(), request, "https://routing.example").route
+        val summary = NavigationSessionState.summary(route)
+
+        assertEquals(route.legs.sumOf { it.steps.size }, summary.stepCount)
+        assertEquals(NavigationSessionState.encodedPolylinePointCount(route.geometry), summary.pointCount)
+        assertTrue(route.legs.flatMap { it.steps }.all { it.geometry.isNotBlank() })
+        assertTrue(route.legs.flatMap { it.steps }.all { it.maneuver != null })
+    }
+
+    @Test
     fun requestContainsTruckFormatLanguageAndInstructionFlags() {
         val json = Json.parseToJsonElement(request.toJson()).jsonObject
         assertEquals("truck", json.getValue("costing").jsonPrimitive.content)

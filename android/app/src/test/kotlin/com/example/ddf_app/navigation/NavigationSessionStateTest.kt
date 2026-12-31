@@ -15,6 +15,15 @@ class NavigationSessionStateTest {
             add(1)
             add(2)
         }))
+        assertEquals("[\"interpolate\",[\"linear\"],[\"zoom\"],0,1,10,2]", NavigationSessionState.safeLayerProperty(JsonArray().apply {
+            add("interpolate")
+            add(JsonArray().apply { add("linear") })
+            add(JsonArray().apply { add("zoom") })
+            add(0)
+            add(1)
+            add(10)
+            add(2)
+        }))
         assertEquals("visible", NavigationSessionState.safeLayerProperty(JsonPrimitive("visible")))
     }
 
